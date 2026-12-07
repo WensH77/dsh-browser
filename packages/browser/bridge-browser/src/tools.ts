@@ -17,9 +17,6 @@
  */
 
 import { spawn } from 'node:child_process'
-import { readFile, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
-import * as XLSX from 'xlsx'
 import type { Context } from '@deepseek-ai/cordis'
 import { AttachmentId, type ImageAttachmentRef, type ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -27,7 +24,6 @@ import {
   BRIDGE_PROTO,
   BRIDGE_TOOLSET,
   DEBUG_TOOL_NAMES,
-  GDRIVE_UNSUPPORTED_HINT,
   LEGACY_TOOLSET,
   MAX_BINDABLE_TABS,
   TOOLSET_COOKIES,
@@ -40,7 +36,6 @@ import {
   TOOLSET_TEXT_FIND,
   declaredProto,
   declaredToolset,
-  gdriveExportKind,
   parseBindableTabs,
   type BridgeCaps,
 } from './protocol.ts'
@@ -403,7 +398,6 @@ const NUDGE_EXEMPT_TOOLS = new Set(['browser_bind_interactive', 'browser_list_ta
 
 /** User may take a while to pick a page; keep the tool alive while asking. */
 export const BIND_INTERACTIVE_TIMEOUT_MS = 600_000
-export const GOOGLE_DRIVE_TIMEOUT_MS = 600_000
 
 /**
  * How long a refused page call waits for the user to pick the page it should
@@ -668,287 +662,6 @@ async function bindInteractiveRun(
   return { text: `${boundPageLine(choice.picked)}\n${choice.text}` }
 }
 
-/** Per-CSV preview length and max number of previewed sheets in one reply. */
-const CSV_PREVIEW_CHARS = 2000
-const CSV_PREVIEW_MAX_SHEETS = 6
-/** Fuller direct preview when the user picks a single sheet to analyze. */
-const SHEET_PREVIEW_CHARS = 8000
-/** Upper bound on individual sheet options rendered in the ask-the-user menu. */
-const SHEET_OPTIONS_MAX = 24
-
-/** Sheet names may hold file-system-illegal characters; fold them to '-'. */
-function sanitizeSheetName(name: string): string {
-  const cleaned = name.replace(/[\u0000-\u001f<>:"/\\|?*[\]]+/g, '-').replace(/^\.+|[ .]+$/g, '').trim()
-  return cleaned === '' ? 'sheet' : cleaned
-}
-
-/** One sheet successfully written next to the workbook. */
-interface WrittenSheet {
-  sheetName: string
-  csvPath: string
-  csv: string
-}
-
-/** A Google-exported xlsx workbook opened for per-sheet CSV export. */
-interface WorkbookSource {
-  /** Path of the downloaded workbook (always kept in place). */
-  filePath: string
-  /** Session folder the workbook lives in; CSVs are written next to it. */
-  folder: string
-  /** Workbook file base name without the .xlsx extension. */
-  base: string
-  workbook: XLSX.WorkBook
-  sheetNames: string[]
-}
-
-/**
- * Read an exported workbook. Every failure returns a ready-to-print report
- * text so the caller can explain it while the original xlsx stays in place.
- */
-async function openWorkbook(filePath: string): Promise<{ ok: true; source: WorkbookSource } | { ok: false; text: string }> {
-  const workbookName = basename(filePath)
-  let data: Buffer
-  try {
-    data = await readFile(filePath)
-  } catch (error: unknown) {
-    const message = errText(error)
-    return { ok: false, text: `Google export succeeded (${workbookName}), but the workbook could not be read: ${message}. The xlsx file is kept at ${filePath}.` }
-  }
-  let workbook: XLSX.WorkBook
-  try {
-    workbook = XLSX.read(data, { type: 'buffer' })
-  } catch (error: unknown) {
-    const message = errText(error)
-    return { ok: false, text: `Google export succeeded (${workbookName}), but it could not be parsed as xlsx: ${message}. The xlsx file is kept at ${filePath}.` }
-  }
-  return {
-    ok: true,
-    source: {
-      filePath,
-      folder: dirname(filePath),
-      base: basename(filePath, '.xlsx'),
-      workbook,
-      sheetNames: workbook.SheetNames,
-    },
-  }
-}
-
-/** Unique CSV file name for one sheet: <base>-<sanitized>.csv, -2/-3 dedupe. */
-function sheetCsvName(used: Set<string>, sheetName: string): string {
-  const sanitized = sanitizeSheetName(sheetName)
-  let name = sanitized
-  for (let n = 2; used.has(name); n += 1) name = `${sanitized}-${n}`
-  used.add(name)
-  return name
-}
-
-/** Serialize one sheet of an opened workbook as UTF-8 CSV next to the workbook. */
-async function writeSheetCsv(source: WorkbookSource, used: Set<string>, sheetName: string): Promise<{ csvPath: string; csv: string }> {
-  const sheet = source.workbook.Sheets[sheetName]
-  if (sheet === undefined) throw new Error('sheet missing from the parsed workbook')
-  const csv = XLSX.utils.sheet_to_csv(sheet, { FS: ',', RS: '\n' })
-  const csvPath = join(source.folder, `${source.base}-${sheetCsvName(used, sheetName)}.csv`)
-  await writeFile(csvPath, csv, 'utf8')
-  return { csvPath, csv }
-}
-
-/**
- * Split an opened workbook into one UTF-8 CSV per sheet, written next to the
- * workbook in the session folder, and return the report text: a path list plus
- * short previews of the first sheets. Every failing step is described and the
- * original xlsx is kept, never silently treated as a success.
- */
-async function splitAllSheetsRun(source: WorkbookSource): Promise<TextResult> {
-  const { sheetNames, base, folder } = source
-  const written: WrittenSheet[] = []
-  const previews: string[] = []
-  const used = new Set<string>()
-  let failure: string | undefined
-  for (let index = 0; index < sheetNames.length; index += 1) {
-    const sheetName = sheetNames[index]!
-    try {
-      const { csvPath, csv } = await writeSheetCsv(source, used, sheetName)
-      written.push({ sheetName, csvPath, csv })
-      if (written.length <= CSV_PREVIEW_MAX_SHEETS) {
-        const clipped = csv.length > CSV_PREVIEW_CHARS
-        const preview = csv.slice(0, CSV_PREVIEW_CHARS)
-        previews.push(`--- ${sheetName} ${clipped ? `(first ${CSV_PREVIEW_CHARS} characters)` : '(full)'} ---\n${preview === '' ? '(empty sheet)' : preview}`)
-      }
-    } catch (error: unknown) {
-      const message = errText(error)
-      failure = `Sheet "${sheetName}" (sheet ${index + 1} of ${sheetNames.length}) failed to export as CSV: ${message}. `
-        + `Earlier sheets were written; the original xlsx stays at ${source.filePath}.`
-      break
-    }
-  }
-  const lines = written.map((entry) => `${entry.sheetName}: ${entry.csvPath}`)
-  const header = failure === undefined
-    ? `Exported spreadsheet ${base} with ${sheetNames.length} sheets to ${folder}:`
-    : `Exported spreadsheet ${base}: only ${lines.length} of ${sheetNames.length} sheets became CSV.`
-  return { text: [header, ...lines, ...(failure === undefined ? [] : [failure]), '', ...previews].join('\n') }
-}
-
-/** Write the chosen sheet as CSV and report its path with a fuller preview. */
-async function exportChosenSheetRun(source: WorkbookSource, sheetName: string): Promise<TextResult> {
-  try {
-    const { csvPath, csv } = await writeSheetCsv(source, new Set<string>(), sheetName)
-    const clipped = csv.length > SHEET_PREVIEW_CHARS
-    const preview = csv.slice(0, SHEET_PREVIEW_CHARS)
-    return {
-      text: `Exported sheet "${sheetName}" of ${source.base} to ${csvPath}.\n\n`
-        + `--- ${sheetName} ${clipped ? `(first ${SHEET_PREVIEW_CHARS} characters)` : '(full)'} ---\n`
-        + `${preview === '' ? '(empty sheet)' : preview}`,
-    }
-  } catch (error: unknown) {
-    const message = errText(error)
-    return {
-      text: `Sheet "${sheetName}" of ${source.base} failed to export as CSV: ${message}. The xlsx workbook stays at ${source.filePath}.`,
-    }
-  }
-}
-
-/** The single select-one/all question for a workbook with many sheets. */
-function sheetChoiceQuestion(source: WorkbookSource): Record<string, unknown> {
-  const shown = source.sheetNames.slice(0, SHEET_OPTIONS_MAX)
-  const hidden = source.sheetNames.length - shown.length
-  return {
-    id: 'sheet-choice',
-    question: 'Which sheet should be analyzed?',
-    detail: `The workbook has ${source.sheetNames.length} sheets. Choose "All" to export every sheet as a CSV${
-      hidden > 0 ? `, including the ${hidden} not listed below` : ''
-    }; pick one listed sheet, or type the exact name of another sheet to export only that one.`,
-    options: [
-      { label: 'All', description: `Export every sheet (${source.sheetNames.length}) as a separate CSV` },
-      ...shown.map((sheetName) => ({ label: sheetName })),
-    ],
-  }
-}
-
-/** Workbook kept but nothing split — a clearly-worded report of the reason. */
-function keptUnsplitText(source: WorkbookSource, reason: string): string {
-  return `${reason} The xlsx workbook was downloaded and stays at ${source.filePath}, but it was not split into CSV.`
-}
-
-/**
- * One workbook download, then ask the user which sheet to analyze (or all):
- * the downloaded xlsx is read for its sheet names, the standard user-question
- * service asks the human, and exactly the matching CSV(s) are written next to
- * the workbook in the session folder. Cancelled/failed asks and picks that do
- * not match a sheet are reported clearly, keeping the workbook untouched.
- */
-async function sheetsChoiceRun(
-  ctx: Context,
-  exec: Pick<ToolRunContext, 'agent' | 'signal'>,
-  source: WorkbookSource,
-): Promise<TextResult> {
-  if (source.sheetNames.length === 0) {
-    return { text: keptUnsplitText(source, 'The downloaded workbook contains no sheets.') }
-  }
-  const userQuestions = ctx.get('userQuestions') as UserQuestionsLike | undefined
-  if (userQuestions === undefined) {
-    return { text: keptUnsplitText(source, 'No sheet could be chosen: the user-question service is not mounted in this composition.') }
-  }
-  let answer: { id: string; selected: string[]; custom?: string } | undefined
-  try {
-    const asked = await userQuestions.ask({
-      questions: [sheetChoiceQuestion(source)],
-      ...spreadAgent(exec),
-      signal: exec.signal,
-    })
-    answer = asked.answers[0]
-  } catch (error: unknown) {
-    const message = errText(error)
-    return { text: keptUnsplitText(source, `No sheet was chosen (${message}).`) }
-  }
-  const selected = answer?.selected[0]
-  const typed = typeof answer?.custom === 'string' ? answer.custom.trim() : ''
-  const wanted = typed !== '' ? typed : selected
-  if (wanted === undefined || wanted === '') {
-    return { text: keptUnsplitText(source, 'No sheet was selected.') }
-  }
-  if (wanted === 'All') return splitAllSheetsRun(source)
-  if (source.sheetNames.includes(wanted)) return exportChosenSheetRun(source, wanted)
-  // The pick/typed name matched no sheet (e.g. a sheet beyond the option cap):
-  // list every sheet so the export can be retried with an exact name.
-  const roster = source.sheetNames.map((name) => `- ${name}`).join('\n')
-  return {
-    text: keptUnsplitText(source, `"${wanted}" is not a sheet of this workbook.`)
-      + ` All ${source.sheetNames.length} sheet names are:\n${roster}\nRetry and choose one of them, or "All".`,
-  }
-}
-
-/**
- * Export a Google file through the extension using the real browser session:
- * the file is downloaded by Chrome (login state applies) and moved into
- * ~/.dsh/gdrive/<sessionId>/. Docs default to Markdown; an empty Markdown
- * export triggers a second HTML export before we give up. Spreadsheets arrive
- * as one xlsx workbook (all sheets) and are kept whole; the tool then asks the
- * user which sheet to analyze (or all) and writes exactly the matching CSV(s)
- * next to the workbook. Returns path + a text preview when the format is
- * readable.
- */
-
-async function gdriveExportRun(
-  ctx: Context,
-  bridge: BridgeServer,
-  exec: Pick<ToolRunContext, 'agent' | 'signal'>,
-  url: string,
-): Promise<TextResult> {
-  const sessionId = exec.agent === undefined ? 'anonymous' : String(exec.agent.id)
-  const attempt = async (format?: string): Promise<{ kind: string; ext: string; filePath: string }> => {
-    const args: Record<string, unknown> = { url }
-    if (format !== undefined) args.format = format
-    let fetched: unknown
-    try {
-      fetched = await bridge.requestTool('gdrive.fetch', args, exec.signal, GOOGLE_DRIVE_TIMEOUT_MS, sessionId)
-    } catch (error: unknown) {
-      throw new Error(errText(error))
-    }
-    const text = (fetched as { text?: unknown }).text
-    if (typeof text !== 'string') throw new Error('Google export returned no data.')
-    let payload: { ok?: unknown; kind?: unknown; ext?: unknown; filePath?: unknown }
-    try { payload = JSON.parse(text) } catch { throw new Error('Google export returned an unreadable payload.') }
-    if (payload.ok !== true || typeof payload.kind !== 'string' || typeof payload.filePath !== 'string') {
-      throw new Error('Google export was not successful.')
-    }
-    return {
-      kind: payload.kind,
-      ext: typeof payload.ext === 'string' ? payload.ext : 'bin',
-      filePath: payload.filePath,
-    }
-  }
-
-  let result: { kind: string; ext: string; filePath: string }
-  try {
-    result = await attempt()
-    if (result.ext === 'md') {
-      const content = await readFile(result.filePath, 'utf8').catch(() => '')
-      if (content.trim().length === 0) {
-        // Markdown export was empty: retry once as HTML (second export plan).
-        const html = await attempt('html')
-        result = html
-      }
-    }
-    if (result.kind === 'sheets' && result.ext === 'xlsx') {
-      // The workbook was downloaded once, whole; ask which sheet to analyze.
-      const opened = await openWorkbook(result.filePath)
-      if (!opened.ok) return { text: opened.text }
-      return await sheetsChoiceRun(ctx, exec, opened.source)
-    }
-  } catch (error: unknown) {
-    return { text: `Google export failed: ${errText(error)}` }
-  }
-  const textLike = result.ext === 'md' || result.ext === 'html' || result.ext === 'csv' || result.ext === 'txt'
-  let preview = '(binary file stored; the model cannot read it)'
-  if (textLike) {
-    const content = await readFile(result.filePath, 'utf8').catch(() => '')
-    preview = content.slice(0, 8000)
-    if (preview.length === 0) preview = '(empty content)'
-  }
-  return { text: `Exported ${result.kind} to ${result.filePath} (${result.ext}).\n\n${preview}` }
-}
-
-
 const FRAME_PARAMETER = {
   type: 'number' as const,
   description: 'Iframe number from browser_snapshot; omit for the top page.',
@@ -969,7 +682,6 @@ export const BROWSER_TOOL_NAMES = [
   'browser_click',
   // Same target, different way of pressing it: see the tool's own description.
   'browser_click_pointer',
-  'browser_slides_open_page',
   'browser_type',
   'browser_press',
   'browser_scroll',
@@ -1011,13 +723,6 @@ export const PAGE_IMAGE_TOOL_NAMES = ['browser_image'] as const
  */
 export const POINTER_CLICK_TOOL_NAMES = ['browser_click_pointer'] as const
 
-/**
- * Tools that only exist at `TOOLSET_SLIDES_OPEN_PAGE`. Like the pointer click,
- * the action is its own wire case: an extension below that level would answer
- * `Unknown action`, so the surface carries the skew instead.
- */
-export const SLIDES_OPEN_PAGE_TOOL_NAMES = ['browser_slides_open_page'] as const
-
 /** Tools whose schema gains the native-`<select>` arguments at `TOOLSET_SELECT_OPTION`. */
 const SELECT_OPTION_TOOL_NAMES = ['browser_click', 'browser_dom_query'] as const
 
@@ -1033,8 +738,8 @@ export const JS_DEBUG_TOOL_NAMES = ['browser_debug'] as const
 /**
  * Tools that only exist at `TOOLSET_COOKIES`.
  *
- * Same reason as the pointer click and the Slides page jump: the wire action is
- * its own case, so an extension below that level answers `Unknown action`. The
+ * Same reason as the pointer click: the wire action is its own case, so an
+ * extension below that level answers `Unknown action`. The
  * surface must therefore carry the skew — filtered by level — rather than let a
  * registered tool turn every call into that error.
  */
@@ -1608,7 +1313,9 @@ export function registerBrowserTools(
   // native-`<select>` arguments.
   const currentDefinitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: true, textFind: true, pageImage: true, selectOption: true, jsDebug: true, cookies: true })
   const selectOptionDefinitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: true, textFind: true, pageImage: true, selectOption: true, jsDebug: false, cookies: false })
-  const slidesDefinitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: true, textFind: true, pageImage: true, selectOption: false, jsDebug: false, cookies: false })
+  // Levels 4 and 5 share this set: the full pointer click is in, the
+  // native-`<select>` arguments (level 6) are not.
+  const level4Definitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: true, textFind: true, pageImage: true, selectOption: false, jsDebug: false, cookies: false })
   const findOnlyDefinitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: true, textFind: true, pageImage: false, selectOption: false, jsDebug: false, cookies: false })
   const selectorOnlyDefinitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: true, textFind: false, pageImage: false, selectOption: false, jsDebug: false, cookies: false })
   const legacyDefinitions = defineTools(ctx, call, callRaw, options, bindRun, clientDebugger, { selectorTargets: false, textFind: false, pageImage: false, selectOption: false, jsDebug: false, cookies: false })
@@ -1618,7 +1325,6 @@ export function registerBrowserTools(
     ...TEXT_FIND_TOOL_NAMES,
     ...PAGE_IMAGE_TOOL_NAMES,
     ...POINTER_CLICK_TOOL_NAMES,
-    ...SLIDES_OPEN_PAGE_TOOL_NAMES,
     ...SELECT_OPTION_TOOL_NAMES,
     ...COOKIE_TOOL_NAMES,
   ])
@@ -1626,7 +1332,6 @@ export function registerBrowserTools(
   const legacyOnly = new Set<string>(TOOLSET_TOOL_NAMES)
   const pageImageOnly = new Set<string>(PAGE_IMAGE_TOOL_NAMES)
   const pointerClickOnly = new Set<string>(POINTER_CLICK_TOOL_NAMES)
-  const slidesOpenPageOnly = new Set<string>(SLIDES_OPEN_PAGE_TOOL_NAMES)
   const cookieOnly = new Set<string>(COOKIE_TOOL_NAMES)
   const notAt = (...absent: Array<Set<string>>) => (tool: ToolDefinition): boolean =>
     absent.every((names) => !names.has(tool.name))
@@ -1641,16 +1346,19 @@ export function registerBrowserTools(
     // already, and every level below 8 must not offer it.
     [TOOLSET_JS_DEBUG, byName(currentDefinitions.filter(notAt(cookieOnly)))],
     [TOOLSET_SELECT_OPTION, byName(selectOptionDefinitions)],
-    [TOOLSET_SLIDES_OPEN_PAGE, byName(slidesDefinitions.map(guardSelectOption))],
-    [TOOLSET_POINTER_CLICK, byName(slidesDefinitions.filter(notAt(slidesOpenPageOnly)).map(guardSelectOption))],
-    [TOOLSET_PAGE_IMAGE, byName(slidesDefinitions.filter(notAt(pointerClickOnly, slidesOpenPageOnly)).map(guardSelectOption))],
-    [TOOLSET_TEXT_FIND, byName(findOnlyDefinitions.filter(notAt(pageImageOnly, pointerClickOnly, slidesOpenPageOnly)).map(guardSelectOption))],
+    // Level 5 is retired: the Slides page jump it introduced has been removed,
+    // so its row is the level-4 definition set and the number is kept only
+    // because the handshake compares it.
+    [TOOLSET_SLIDES_OPEN_PAGE, byName(level4Definitions.map(guardSelectOption))],
+    [TOOLSET_POINTER_CLICK, byName(level4Definitions.map(guardSelectOption))],
+    [TOOLSET_PAGE_IMAGE, byName(level4Definitions.filter(notAt(pointerClickOnly)).map(guardSelectOption))],
+    [TOOLSET_TEXT_FIND, byName(findOnlyDefinitions.filter(notAt(pageImageOnly, pointerClickOnly)).map(guardSelectOption))],
     [TOOLSET_SELECTOR_TARGETS, byName(selectorOnlyDefinitions
-      .filter(notAt(pageImageOnly, pointerClickOnly, slidesOpenPageOnly))
+      .filter(notAt(pageImageOnly, pointerClickOnly))
       .map(guardForLevel)
       .map(guardSelectOption))],
     [LEGACY_TOOLSET, byName(legacyDefinitions
-      .filter(notAt(legacyOnly, pageImageOnly, pointerClickOnly, slidesOpenPageOnly))
+      .filter(notAt(legacyOnly, pageImageOnly, pointerClickOnly))
       .map(guardForLevel)
       .map(guardSelectOption))],
   ])
@@ -1685,33 +1393,6 @@ export function registerBrowserTools(
     if (!debugEnabled) return
     for (const tool of debugTools) disposers.set(tool.name, ctx.tools.register(tool))
   }
-  const gdrive = defineTool({
-    name: 'google_drive_export',
-    description: 'Export a Google Doc or Google Sheet using your logged-in Google session. '
-      + 'Docs export as Markdown (fall back to HTML when empty); Sheets download as one workbook and the tool asks '
-      + 'which sheet to analyze (or all), then writes the matching CSV(s) and returns paths with text previews. '
-      + 'Only /document/d/… and /spreadsheets/d/… links; every other Google link is read in the browser instead.',
-    parameters: {
-      url: { type: 'string', required: true, description: 'Google Docs (/document/d/…) or Sheets (/spreadsheets/d/…) URL to export. Slides and Drive files are not exported: read those with browser_navigate.' },
-    },
-    timeoutMs: GOOGLE_DRIVE_TIMEOUT_MS,
-    output: TEXT_OUTPUT,
-    execute: (_args, exec) => {
-      const url = (_args as { url?: string }).url
-      if (typeof url !== 'string' || url.trim() === '') {
-        return Promise.resolve({ text: 'google_drive_export requires a url argument.' })
-      }
-      if (gdriveExportKind(url) === undefined) {
-        return Promise.resolve({
-          // One wording for one fact: the extension refuses the same links and
-          // this text used to differ from its hint by a single verb.
-          text: GDRIVE_UNSUPPORTED_HINT,
-        })
-      }
-      return gdriveExportRun(ctx, bridge, exec, url)
-    },
-  })
-  disposers.set(gdrive.name, ctx.tools.register(gdrive))
 
   // Status and setup are host-side facts, not extension actions: they answer in
   // every connection state, so they are registered unconditionally and appear
@@ -2163,19 +1844,6 @@ function defineTools(
     execute: (args, exec) => call(exec, 'browser_click_pointer', args as Record<string, unknown>),
   })
 
-  const slidesOpenPage = (): ToolDefinition => defineTool({
-    name: 'browser_slides_open_page',
-    description: 'Open one page of the Google Slides deck in the controlled tab (page counts from 1). '
-      + 'It drives the editor\'s grid view, checks the landing through the URL hash, and loads the slide by hash '
-      + 'when a press changes nothing. Prefer it over pressing filmstrip thumbnails yourself.',
-    parameters: {
-      page: { type: 'number', required: true, description: 'Page number to open, counting from 1.' },
-    },
-    timeoutMs: pageCallTimeoutMs,
-    output: TEXT_OUTPUT,
-    execute: (args, exec) => call(exec, 'browser_slides_open_page', args as Record<string, unknown>),
-  })
-
   const type = (): ToolDefinition => defineTool({
     name: 'browser_type',
     description: selectorTargets
@@ -2384,7 +2052,6 @@ function defineTools(
     ...cookies ? [cookiesTool()] : [],
     click(),
     clickPointer(),
-    slidesOpenPage(),
     type(),
     press(),
     scroll(),

@@ -39,7 +39,6 @@ const NOT_A_BRIDGE_MESSAGE = [
   'sharePageContent',
   'Checking your browser',
   'Just a moment',
-  'slides selected', // Google Slides import dialog, rendered by the page
   'Approval prompts are disabled in this session', // the host's own wording, not this repo's
 ]
 

@@ -6,9 +6,8 @@
  * fence (which only guards the client-connection routes), so the bridge brings
  * its own authentication: a bearer token presented in the `hello` frame within
  * HELLO_TIMEOUT_MS. The bridge is a pure tool channel: it carries no chat,
- * settings, credentials, or gateway passthrough. Six bridge-internal RPCs
- * remain (`bridge.gdrive.moveIntoSession`, `bridge.openGDriveFolder`,
- * `bridge.uiLanguage`, `bridge.toolWaiting`, `bridge.bindings`,
+ * settings, credentials, or gateway passthrough. Four bridge-internal RPCs
+ * remain (`bridge.uiLanguage`, `bridge.toolWaiting`, `bridge.bindings`,
  * `bridge.updateCommand`), serviced directly by plugin dependencies or recorded
  * for this connection; every other RPC method is refused.
  *
@@ -27,8 +26,6 @@ import {
   BRIDGE_EXTENSION_IDS,
   EXTENSION_UNVERIFIED_CLOSE_CODE,
   BRIDGE_BINDINGS_METHOD,
-  BRIDGE_GDRIVE_MOVE_METHOD,
-  BRIDGE_OPEN_GDRIVE_FOLDER_METHOD,
   BRIDGE_TOOL_WAITING_METHOD,
   BRIDGE_UI_LANGUAGE_METHOD,
   BRIDGE_UPDATE_COMMAND_METHOD,
@@ -95,10 +92,6 @@ export interface BridgeServerDeps {
   toolTimeoutMs: number
   /** Capabilities to echo in `hello.ok` (negotiated snapshot budgets). */
   caps: BridgeCaps
-  /** Reveal the GDrive export root in the system file manager. */
-  openGDriveFolder: () => void | Promise<void>
-  /** Move a finished Google download into ~/.dsh/gdrive/<sessionId>/. */
-  gdriveMoveIntoSession: (sourcePath: string, sessionId: string) => Promise<{ filePath: string }>
   /**
    * The command that updates this installation, as `bridge.updateCommand`
    * answers it. Defaults to this install's own command
@@ -607,36 +600,6 @@ export class BridgeServer {
       sendFrame(conn.ws, { t: 'rpc.result', id: frame.id, ok: true, result: { revision: report.revision } })
       return
     }
-    if (frame.method === BRIDGE_GDRIVE_MOVE_METHOD) {
-      const movePayload = gdriveMovePayload(frame.payload)
-      if (movePayload === null) {
-        sendFrame(conn.ws, { t: 'rpc.result', id: frame.id, ok: false, error: { code: 'bad-request', message: 'sourcePath and sessionId must be non-empty strings' } })
-        return
-      }
-      const { sourcePath, sessionId } = movePayload
-      try {
-        const result = await this.deps.gdriveMoveIntoSession(sourcePath, sessionId)
-        sendFrame(conn.ws, { t: 'rpc.result', id: frame.id, ok: true, result })
-      } catch (error: unknown) {
-        sendFrame(conn.ws, {
-          t: 'rpc.result', id: frame.id, ok: false,
-          error: { code: 'internal', message: error instanceof Error ? error.message : String(error) },
-        })
-      }
-      return
-    }
-    if (frame.method === BRIDGE_OPEN_GDRIVE_FOLDER_METHOD) {
-      try {
-        await this.deps.openGDriveFolder()
-        sendFrame(conn.ws, { t: 'rpc.result', id: frame.id, ok: true, result: { opened: true } })
-      } catch (error: unknown) {
-        sendFrame(conn.ws, {
-          t: 'rpc.result', id: frame.id, ok: false,
-          error: { code: 'internal', message: error instanceof Error ? error.message : String(error) },
-        })
-      }
-      return
-    }
     if (frame.method === BRIDGE_UPDATE_COMMAND_METHOD) {
       // The bare command line, nothing else: the panel puts this on the user's
       // clipboard and the user runs it. `browserUpdateText`'s multi-line
@@ -757,11 +720,3 @@ export function payloadNeedsPageChoice(payload: unknown): boolean {
     && (payload as { needsPageChoice?: unknown }).needsPageChoice === true
 }
 
-
-function gdriveMovePayload(payload: unknown): { sourcePath: string; sessionId: string } | null {
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
-  const { sourcePath, sessionId } = payload as Record<string, unknown>
-  if (typeof sourcePath !== 'string' || sourcePath.trim() === ''
-    || typeof sessionId !== 'string' || sessionId.trim() === '') return null
-  return { sourcePath, sessionId }
-}

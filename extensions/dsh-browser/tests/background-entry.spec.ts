@@ -323,7 +323,6 @@ async function boot(
       open: async (props?: { windowId?: number }) => { sidePanelOpenCalls.push({ ...props }) },
       setPanelBehavior: async () => undefined,
     },
-    downloads: { download: async () => 1, search: async () => [], onChanged: { addListener: () => undefined } },
     debugger: {
       attach: async () => undefined,
       detach: async () => undefined,

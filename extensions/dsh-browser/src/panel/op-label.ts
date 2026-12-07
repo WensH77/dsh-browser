@@ -44,7 +44,6 @@ export interface OpCopy {
   opSetup: string
   opUpdate: string
   opBindInteractive: string
-  opSlidesPage: string
   opChars: string
   opElement: string
 }
@@ -160,10 +159,6 @@ export function opLabel(op: RecentOp, copy: OpCopy): string {
     case 'browser_setup': return copy.opSetup
     case 'browser_update': return copy.opUpdate
     case 'browser_bind_interactive': return copy.opBindInteractive
-    case 'browser_slides_open_page': {
-      const page = numberArg(op, 'page')
-      return page === undefined ? copy.opSlidesPage : `${copy.opSlidesPage} ${page}`
-    }
     default: return op.name
   }
 }

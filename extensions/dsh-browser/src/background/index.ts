@@ -29,8 +29,6 @@
 import {
   BRIDGE_BINDINGS_METHOD,
   BRIDGE_CONFIG_PATH,
-  BRIDGE_GDRIVE_MOVE_METHOD,
-  BRIDGE_OPEN_GDRIVE_FOLDER_METHOD,
   BRIDGE_PATH,
   BRIDGE_TOOL_WAITING_METHOD,
   BRIDGE_UI_LANGUAGE_METHOD,
@@ -89,7 +87,6 @@ import { jsDebugTabIds } from './js-debug.ts'
 import { visionAvailable } from './capture.ts'
 import { debugToolRefusal } from './debug-policy.ts'
 import { affinityFailureAnswer } from './affinity-copy.ts'
-import { isExportableGdriveUrl, parseGdriveExportUrl } from './gdrive-url.ts'
 import { waitForTabCommit } from './tab-commit.ts'
 import { clearTabRules } from './net-rules.ts'
 import { readDebugEvents, recentDebugEventsText, recordDebugEvent, renderDebugEvents } from './debug-log.ts'
@@ -1562,7 +1559,7 @@ async function authorizeUnboundNavigate(
   // is no point approving a URL this call is not allowed to open.
   const holder = tabAffinity.competingBinding(sessionId)
   if (holder !== undefined) return takenBindingAnswer(holder)
-  const policyFailure = destinationPolicyFailure(destination.href)
+  const policyFailure = blockedOriginFailure(destination.href)
   if (policyFailure !== undefined) return policyFailure
   // No session-grant check here on purpose: `browser_navigate` cannot hold one
   // (see SESSION_SCOPABLE_ACTIONS), so this path is always a fresh prompt, and
@@ -1779,12 +1776,6 @@ function hostnameOf(url: string): string | undefined {
   }
 }
 
-/** Whether this URL is a Google Doc/Sheet that the export path owns. */
-function isDriveFileUrl(value: string): boolean {
-  return isExportableGdriveUrl(value)
-}
-
-/** Settings-policy guard: blocked list, Drive-file routing, cross-host navigation. */
 /** Refuse an origin the user blocked, whatever operation is about to touch it. */
 function blockedOriginFailure(url: string): ToolAnswer | undefined {
   const origin = originOfUrl(url)
@@ -1794,31 +1785,10 @@ function blockedOriginFailure(url: string): ToolAnswer | undefined {
   return undefined
 }
 
-/**
- * Destination-only navigation policy: blocked origins, and Google Docs/Sheets
- * that this bridge exports rather than opens, are decided before any consent
- * prompt or tab creation. Slides and Drive files are ordinary pages here.
- */
-function destinationPolicyFailure(destinationUrl: string): ToolAnswer | undefined {
-  const blocked = blockedOriginFailure(destinationUrl)
-  if (blocked !== undefined) return blocked
-  if (isDriveFileUrl(destinationUrl)) {
-    return {
-      ok: false,
-      error: {
-        code: 'action-failed',
-        message: 'This is a Google Doc or Sheet, which this bridge exports instead of opening: read it with google_drive_export. '
-          + '(Slides and Drive files are ordinary pages — navigate to those and read them with the page tools.)',
-      },
-    }
-  }
-  return undefined
-}
-
 function operationGuard(call: ToolCall, tab: { url?: string }): ToolAnswer | undefined {
   if (call.name === 'browser_navigate') {
     const destinationUrl = typeof call.args?.url === 'string' ? call.args.url : ''
-    const destinationFailure = destinationPolicyFailure(destinationUrl)
+    const destinationFailure = blockedOriginFailure(destinationUrl)
     if (destinationFailure !== undefined) return destinationFailure
     // Default policy: stay on the host of the currently bound page. Initial
     // navigation (new-tab binding) and explicit "bind to the page" are the
@@ -1840,17 +1810,6 @@ function operationGuard(call: ToolCall, tab: { url?: string }): ToolAnswer | und
   // Reads and actions on the current controlled page.
   const blockedBySettings = blockedOriginFailure(tab.url ?? '')
   if (blockedBySettings !== undefined) return blockedBySettings
-  const pageUrl = tab.url ?? ''
-  if (isDriveFileUrl(pageUrl)) {
-    return {
-      ok: false,
-      error: {
-        code: 'action-failed',
-        message: 'This page is a Google Doc or Sheet. Read it with google_drive_export using its URL instead of page tools. '
-          + '(Slides and Drive files are read with the page tools.)',
-      },
-    }
-  }
   return undefined
 }
 
@@ -2048,84 +2007,8 @@ function settlePendingBridgeRpcs(reason: string): void {
   for (const pending of waiting) pending.reject(new Error(reason))
 }
 
-interface PendingDownload {
-  resolve: (filename: string) => void
-  reject: (error: Error) => void
-  filename: string | undefined
-}
-
-const pendingDownloads = new Map<number, PendingDownload>()
-
-chrome.downloads.onChanged.addListener((delta) => {
-  const pending = pendingDownloads.get(delta.id)
-  if (pending === undefined) return
-  // filename usually arrives in an early delta (creation/interruption), not
-  // necessarily in the 'complete' one — cache whichever we see first.
-  if (delta.filename?.current !== undefined && delta.filename.current !== '') {
-    pending.filename = delta.filename.current
-  }
-  if (delta.state?.current === 'complete') {
-    pendingDownloads.delete(delta.id)
-    if (pending.filename !== undefined) pending.resolve(pending.filename)
-    else pending.reject(new Error('Google export produced no downloadable file (the account may lack access, or a consent/login page was returned)'))
-  } else if (delta.state?.current === 'interrupted') {
-    pendingDownloads.delete(delta.id)
-    pending.reject(new Error(delta.error?.current != null ? `Download interrupted: ${delta.error.current}` : 'Download was interrupted'))
-  }
-})
-
-async function downloadToPath(url: string, filename: string, timeoutMs = 120_000): Promise<string> {
-  const id = await chrome.downloads.download({
-    url,
-    filename: `dsh-gdrive/${filename}`,
-    conflictAction: 'uniquify',
-    saveAs: false,
-  })
-  // The promise is created -- and its settle callbacks are assigned -- before
-  // the first await. `onChanged` deletes the map entry and settles through
-  // these callbacks, so a download that completes while we are still seeding
-  // the filename must still settle the caller: assigning them later (as this
-  // used to) left the real resolve unset and the call hanging until the host
-  // timed out, with the entry and timer leaked.
-  let settleResolve: (filename: string) => void = () => {}
-  let settleReject: (error: Error) => void = () => {}
-  const pending: PendingDownload = {
-    filename: undefined,
-    resolve: (value) => settleResolve(value),
-    reject: (error) => settleReject(error),
-  }
-  const settled = new Promise<string>((resolve, reject) => {
-    settleResolve = resolve
-    settleReject = reject
-  })
-  pendingDownloads.set(id, pending)
-  // Seed the filename immediately from the download record when available.
-  const found = await chrome.downloads.search({ id }).catch(() => [])
-  if (found.length > 0 && found[0]?.filename !== undefined && pending.filename === undefined) {
-    pending.filename = found[0].filename
-  }
-  const timer = setTimeout(() => {
-    if (pendingDownloads.get(id) === pending) {
-      pendingDownloads.delete(id)
-      settleReject(new Error('Download timed out'))
-    }
-  }, timeoutMs)
-  return settled.finally(() => { clearTimeout(timer) })
-}
-
-/**
- * Download via the real browser session, then move it into the session folder.
- */
-
-async function downloadGdriveFile(target: { id: string; kind: string }, url: string, ext: string, sessionId: string | undefined, name?: string): Promise<{ filePath: string }> {
-  const source = await downloadToPath(url, name ?? `${target.kind}-${target.id}.${ext}`)
-  const move = await bridgeRpc(BRIDGE_GDRIVE_MOVE_METHOD, { sourcePath: source, sessionId: sessionId ?? 'anonymous' })
-  const filePath = typeof (move as { filePath?: unknown })?.filePath === 'string' ? (move as { filePath: string }).filePath : String(move)
-  return { filePath }
-}
-
 /** Tools the background answers itself (no page content script involved). */
-const VIRTUAL_TOOL_NAMES = new Set(['browser_list_tabs', 'browser_bind_tab', 'gdrive.fetch'])
+const VIRTUAL_TOOL_NAMES = new Set(['browser_list_tabs', 'browser_bind_tab'])
 
 /** Chrome-internal or otherwise unbindable pages never enter the list. */
 function isBindableTabUrl(url: string | undefined): boolean {
@@ -2155,9 +2038,6 @@ function isClearlyUnoperablePage(url: string | undefined): boolean {
  * @returns undefined when the call may proceed, else the settled answer.
  */
 async function virtualToolGate(call: ToolCall, controller: AbortController): Promise<ToolAnswer | undefined> {
-  const url = typeof call.args?.url === 'string' ? call.args.url : ''
-  const blocked = blockedOriginFailure(url)
-  if (blocked !== undefined) return blocked
   // The prompt comes first now: the session grant is keyed by the site it names,
   // so the card's origins are part of the lookup.
   const prompt = approvalPromptForCall(call, settings.sharePageContent, [])
@@ -2174,32 +2054,6 @@ async function virtualToolGate(call: ToolCall, controller: AbortController): Pro
     return gatedToolRenewalAnswer(prompt)
   }
   return approvalFailureAnswer(prompt, authorization)
-}
-
-/** Fetch one Drive export with the user's logged-in session (already approved by the caller). */
-async function gdriveFetch(call: ToolCall, signal: AbortSignal): Promise<ToolAnswer> {
-  const url = typeof call.args?.url === 'string' ? call.args.url : ''
-  if (url.trim() === '') {
-    return { ok: false, error: { code: 'bad-args', message: 'gdrive.fetch requires a url argument' } }
-  }
-  const target = parseGdriveExportUrl(url)
-  if ('error' in target) {
-    return { ok: false, error: { code: 'bad-args', message: target.error } }
-  }
-  const requestedFormat = typeof call.args?.format === 'string' ? call.args.format : undefined
-  const ext = requestedFormat === 'html' ? 'html' : target.kind === 'docs' ? 'md' : 'xlsx'
-  const downloadUrl = target.kind === 'docs'
-    ? `https://docs.google.com/document/d/${target.id}/export?format=${ext}`
-    : target.exportUrl
-  try {
-    // Spreadsheets are downloaded once, as the whole xlsx workbook; the host
-    // asks which sheet to analyze and splits the matching CSV(s) itself.
-    const { filePath } = await downloadGdriveFile(target, downloadUrl, ext, call.sessionId)
-    if (signal.aborted) return { ok: false, error: { code: 'bridge-closed', message: 'Export was cancelled' } }
-    return { ok: true, result: { text: JSON.stringify({ ok: true, kind: target.kind, ext, filePath }) } }
-  } catch (error: unknown) {
-    return { ok: false, error: { code: 'action-failed', message: error instanceof Error ? error.message : String(error) } }
-  }
 }
 
 /**
@@ -2227,9 +2081,6 @@ async function handleVirtualTool(call: ToolCall, signal: AbortSignal): Promise<T
       ? 'No bindable web tabs are open (open a page first).'
       : lines.join('\n')
     return { ok: true, result: { text } }
-  }
-  if (call.name === 'gdrive.fetch') {
-    return gdriveFetch(call, signal)
   }
   if (call.name === 'browser_bind_tab') {
     const sessionId = call.sessionId
@@ -2363,8 +2214,8 @@ function routeToolCall(call: ToolCall): void {
     void (async () => {
       let answer: ToolAnswer
       try {
-        // Gated virtual actions (Drive export) take consent before their
-        // download; trust short-circuits exactly as it does for page actions.
+        // A virtual action can still need consent; trust short-circuits it
+        // exactly as it does for a page action.
         answer = await virtualToolGate(call, controller) ?? await handleVirtualTool(call, controller.signal)
       } catch (error: unknown) {
         answer = { ok: false, error: { code: 'internal', message: error instanceof Error ? error.message : String(error) } }
@@ -2687,12 +2538,6 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
       }
       return
     }
-    case 'open-export-folder':
-      void bridgeRpc(BRIDGE_OPEN_GDRIVE_FOLDER_METHOD, {}).then(
-        () => sendResponse({ accepted: true }),
-        () => sendResponse({ accepted: false }),
-      )
-      return true
     case 'update-command':
       // The panel's Update button: ask the host for this install's command and
       // pass it through. Nothing is run here — the command only ever reaches the

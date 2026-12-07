@@ -6,7 +6,6 @@ import {
   BROWSER_TOOL_NAMES,
   COOKIE_TOOL_NAMES,
   DEBUG_TOOL_NAMES,
-  GOOGLE_DRIVE_TIMEOUT_MS,
   HOST_TOOL_NAMES,
   MAX_WAIT_MS,
   PAGE_CHOICE_WINDOW_MS,
@@ -146,11 +145,11 @@ describe('registerBrowserTools', () => {
     const tools = registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
 
     const alwaysOn = [...BROWSER_TOOL_NAMES].filter((name) => !DEBUG_TOOL_NAMES.includes(name))
-    expect(tools.names().sort()).toEqual([...alwaysOn, ...HOST_TOOL_NAMES, 'browser_bind_interactive', 'google_drive_export'].sort())
+    expect(tools.names().sort()).toEqual([...alwaysOn, ...HOST_TOOL_NAMES, 'browser_bind_interactive'].sort())
     for (const name of DEBUG_TOOL_NAMES) expect(registered.some((r) => r.name === name)).toBe(false)
 
     tools.setDebugToolsEnabled(true)
-    expect(tools.names().sort()).toEqual([...BROWSER_TOOL_NAMES, ...HOST_TOOL_NAMES, 'browser_bind_interactive', 'google_drive_export'].sort())
+    expect(tools.names().sort()).toEqual([...BROWSER_TOOL_NAMES, ...HOST_TOOL_NAMES, 'browser_bind_interactive'].sort())
 
     tools.setDebugToolsEnabled(false)
     for (const name of DEBUG_TOOL_NAMES) expect(registered.some((r) => r.name === name)).toBe(false)
@@ -261,20 +260,30 @@ describe('registerBrowserTools', () => {
     const imageTool = registered.find((r) => r.name === 'browser_image')!.definition
     expect(Object.keys(params(imageTool))).toEqual(expect.arrayContaining(['selector', 'index', 'frame']))
 
-    // Level 4 adds the pointer click, with the same targets as browser_click,
-    // but not the Slides page jump: that wire case arrives a level later.
+    // Level 4 adds the pointer click, with the same targets as browser_click.
     tools.setClientToolset(TOOLSET_POINTER_CLICK)
     expect(tools.names()).toContain('browser_click_pointer')
-    expect(tools.names()).not.toContain('browser_slides_open_page')
     const pointerTool = registered.find((r) => r.name === 'browser_click_pointer')!.definition
     expect(Object.keys(params(pointerTool))).toEqual(expect.arrayContaining(['index', 'selector']))
 
-    // Level 5 adds the Slides page jump, which takes a page number and nothing
-    // else — the tool resolves the slide itself.
-    tools.setClientToolset(BRIDGE_TOOLSET)
-    expect(tools.names()).toContain('browser_slides_open_page')
-    const slidesTool = registered.find((r) => r.name === 'browser_slides_open_page')!.definition
-    expect(Object.keys(params(slidesTool))).toEqual(['page'])
+    // Level 5 is retired: it used to add the Slides page jump, and that tool is
+    // gone from every level rather than moved. The number stays on the ladder
+    // only because the handshake compares it.
+    const levels = [
+      LEGACY_TOOLSET,
+      TOOLSET_SELECTOR_TARGETS,
+      TOOLSET_TEXT_FIND,
+      TOOLSET_PAGE_IMAGE,
+      TOOLSET_POINTER_CLICK,
+      TOOLSET_SLIDES_OPEN_PAGE,
+      TOOLSET_SELECT_OPTION,
+      TOOLSET_JS_DEBUG,
+      BRIDGE_TOOLSET,
+    ]
+    for (const level of levels) {
+      tools.setClientToolset(level)
+      expect(tools.names().filter((name) => name.includes('slide')), `level ${level}`).toEqual([])
+    }
 
     // Level 0 has neither selector targets nor text search.
     tools.setClientToolset(LEGACY_TOOLSET)
@@ -600,30 +609,6 @@ describe('registerBrowserTools', () => {
 
     expect(value.text).toContain('6076x6850')
     expect(value.text).toContain('normalized to 1928x2174 px')
-  })
-
-  it('routes only Docs and Sheets links to the export bridge', async () => {
-    const { ctx, bridge, requestTool, registered } = makeHarness()
-    registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
-    const tool = registered.find((r) => r.name === 'google_drive_export')!.definition
-    const run = async (url: string): Promise<string> => {
-      const value = await (tool.execute as (a: unknown, e: unknown) => Promise<{ text: string }>)({ url }, { signal: new AbortController().signal, agent: { id: 's' } })
-      return value.text
-    }
-
-    for (const url of [
-      'https://docs.google.com/presentation/d/DECK/edit',
-      'https://drive.google.com/file/d/FILE/view',
-      'https://example.com/document/d/x',
-      'not a url',
-    ]) {
-      const text = await run(url)
-      // One wording for one fact: this text and the extension's own hint are
-      // the same constant, so assert the content the model actually needs.
-      expect(text).toContain('only handles Google Docs')
-      expect(text).toContain('browser_navigate')
-    }
-    expect(requestTool).not.toHaveBeenCalled()
   })
 
   it('executes every remaining tool with mapped args', async () => {
@@ -1084,9 +1069,8 @@ describe('registerBrowserTools', () => {
       // A page tool may spend its time on a page choice before it runs at all,
       // so its limit covers that window plus the bridge waits around it.
       const expected = name === 'browser_bind_interactive' ? BIND_INTERACTIVE_TIMEOUT_MS
-        : name === 'google_drive_export' ? GOOGLE_DRIVE_TIMEOUT_MS
-          : (HOST_TOOL_NAMES as readonly string[]).includes(name) ? 5_000
-            : pageToolTimeoutMs(5_000)
+        : (HOST_TOOL_NAMES as readonly string[]).includes(name) ? 5_000
+          : pageToolTimeoutMs(5_000)
       expect(definition.timeoutMs, name).toBe(expected)
     }
   })

@@ -92,8 +92,8 @@
 
 真正的工作量不在新工具的 schema，而在四处现有约束：
 
-- **虚拟工具完全绕过审批**：`browser_list_tabs`/`browser_bind_tab`/`gdrive.fetch` 在 `handleVirtualTool` 分支直接返回，早于 `dispatchToolCall` 的 `authorize` 回调（`extensions/dsh-browser/src/background/index.ts:1049`）。DevTools 工具若由后台自己应答，必须补一条审批路径，否则等于给模型开了无审批的任意 JS 执行。
-- **授权策略是「不在名单里就不弹审批」**：`approvalPromptForCall` 决定哪些调用需要弹窗，除 `PAGE_READS` / `STATE_CHANGING_ACTIONS` 两个集合外，还有 `UNTRUSTABLE_ACTIONS`（eval / headers / dialog）、`REMOTE_FETCH_ACTIONS`（gdrive.fetch）与 `browser_network` 的 mock 专判，共五组（见 `src/background/authorization.ts`）。新增工具忘了归类就是静默放行。
+- **后台自答的虚拟工具同样要过审批闸门**：`browser_list_tabs` / `browser_bind_tab` 由 `handleVirtualTool` 应答，但调用先经 `virtualToolGate` → `approvalPromptForCall`，再看已记录的会话授权（`extensions/dsh-browser/src/background/index.ts`）。也就是说闸门本身存在，缺的是**归类**：DevTools 工具若由后台自己应答而不能在 `approvalPromptForCall` 里说清自己的弹卡条件，`virtualToolGate` 就返回 undefined，它照样无卡执行——等于给模型开了无审批的任意 JS 执行。（2026-12-07 删掉的 `gdrive.fetch` 曾是唯一需要弹卡的虚拟工具，它的审批分支也随之移除。）
+- **授权策略是「不在名单里就不弹审批」**：`approvalPromptForCall` 决定哪些调用需要弹窗，除 `PAGE_READS` / `STATE_CHANGING_ACTIONS` 两个集合外，还有 `UNTRUSTABLE_ACTIONS`（eval / headers / dialog / debug / cookies）、`browser_block` 的专判与 `browser_network` 的 mock 专判，共五组（见 `src/background/authorization.ts`）。新增工具忘了归类就是静默放行。
 - **能力必须协商**：Firefox 无 `chrome.debugger`。这条路径现在存在：`BridgeServerDeps.onCapabilities` 在握手/替换/断连时通知工具注册表，调试工具按 `caps.debugger` 注册或注销，工具面按 `caps.toolset` 裁剪。模型路由是否支持图片输入仍在宿主每次调用前解析。
 - **text-only 曾是显式产品决策**（原 `BridgeCaps.textOnly: true`，该字段已于 2026-09-16 随 `proto` 化删除），现已按 §0 改成「文本为主视图 + 按需视觉」：截图走 attachment + image block（DSH 支持，见 §6.3），并要求模型路由声明图片输入，否则回退纯文本。
 

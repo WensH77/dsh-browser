@@ -87,7 +87,6 @@ export type UiRequest =
   | { type: 'approval.response'; id: string; decision: ApprovalDecision }
   | { type: 'reconnect' }
   | { type: 'open-options' }
-  | { type: 'open-export-folder' }
   | { type: 'ops.clear' }
   | { type: 'session.unbind' }
   /** The panel's Log button: the background answers `{ log: string }`. */

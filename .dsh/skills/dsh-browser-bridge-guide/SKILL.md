@@ -19,7 +19,6 @@ description: 任何工作区（any workspace）用 dsh-browser 的 browser_* 工
 | 审批卡卡住、页面被自动跟随改绑 | `approval-and-binding.md` |
 | 操作扩展工具栏、扩展弹窗 | `desktop-click.md` |
 | 安装、更新、工具连不上 | `install-update.md` |
-| 目标页是（或途中变成）Google Slides | `google-slides-via-browser` |
 
 审批、子代理、单会话持有这些每次都用得到的规则留在本文件，不在各分册重复。遇到新的、
 能复现的 `browser_*` 报错，把**触发条件 + 判据 + 出口**补进对应小节 —— 这份文档按报错
@@ -193,19 +192,20 @@ alert / confirm / prompt 是**浏览器 UI，不是页面内容**：弹窗一开
 
 **做完了，能指出这一条：**这次动过的每个写类调用，各自对应「过了审批卡」「审批超时」「被另一个会话持有」里的哪一种；受控页仍是本会话持有的那一页，或已按上面某条指针交出去；批量任务里选页用了几次、每次是不是必要。
 
-## 六、页面链接与表格
+## 六、页面链接
 
-- 页面链接不是只有一种走法：**只有 `/document/d/…` 与 `/spreadsheets/d/…` 归
-  `google_drive_export`**；Slides、Drive 文件以及其它任何链接都是普通页面，用
-  `browser_navigate` 打开再快照 / 截图 / 查 DOM，**不要**把它们塞进 HTML 视图或
-  页面类工具去读。
-- 表格类链接：`google_drive_export` 会把工作簿下载下来，**并问你要分析哪张 sheet**；
-  回答一个 sheet 名或 `all`。
+- **Google 文件链接（Docs / Sheets / Slides / Drive 文件）默认不用桥接操作。** 用户没有明确
+  要求时，不要 `browser_navigate` 打开、不要快照、不要在页面里点，直接说这条链路不驱动
+  Google 文件，问用户想怎么做。只有用户明确要求时才当普通页面处理：`browser_navigate`
+  打开，再快照 / 截图 / 查 DOM，**不要**塞进 HTML 视图或阅读代理。
+- 桥接没有 Google 文件的专用能力了：导出（Docs 转 Markdown、Sheets 转 CSV）已经删除，
+  `google_drive_export` 不存在。Sheets 的单元格是画布渲染，页面文本工具读不到值，截图
+  也只能靠人看——需要数值时让用户自己导出或贴过来。
 - 浏览器动作可能停在「等用户在助手窗口里确认」那一步，**确认之后才返回**。如果你
   确认了、动作又像是没改任何东西，先重新取一次快照再下结论 —— 别把「还没确认」或
   「确认后没重读」误判成「操作无效」。
 
-**做完了，能指出这一条：**这次遇到的每个链接归哪条路（`google_drive_export` 的两个路径，还是 `browser_navigate`），表格类还指出选了哪张 sheet。
+**做完了，能指出这一条：**这次遇到的每个 Google 文件链接，是用户没要求就没动，还是用户要求之后按普通页面打开的。
 
 ## 七、桥接够不到的地方：工具栏图标与扩展自己的页面
 

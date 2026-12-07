@@ -13,7 +13,7 @@ const copy: OpCopy = {
   opDialog: 'Answer dialog', opChars: ' chars', opElement: 'element',
   opDomQuery: 'Query elements', opClickPointer: 'Press-sequence click', opImage: 'Read image',
   opDebug: 'Debug page', opStatus: 'Check bridge status', opSetup: 'Prepare extension files',
-  opUpdate: 'Print update command', opBindInteractive: 'Choose a page to bind', opSlidesPage: 'Open slide',
+  opUpdate: 'Print update command', opBindInteractive: 'Choose a page to bind',
 }
 
 const op = (patch: Partial<RecentOp> & Pick<RecentOp, 'name'>): RecentOp => ({
@@ -87,7 +87,7 @@ describe('opLabel', () => {
   })
 
   it('keeps the tool name for anything it cannot describe', () => {
-    expect(opLabel(op({ name: 'google_drive_export', args: {} }), copy)).toBe('google_drive_export')
+    expect(opLabel(op({ name: 'browser_unknown_thing', args: {} }), copy)).toBe('browser_unknown_thing')
   })
 })
 

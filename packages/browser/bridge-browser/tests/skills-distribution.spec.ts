@@ -31,12 +31,6 @@ const skills = installer.discoverRepoSkills(SKILL_ROOT).map((entry) => ({
   ...entry,
   markdown: readFileSync(join(entry.source, 'SKILL.md'), 'utf8'),
 }))
-const skillByName = (name: string) => {
-  const skill = skills.find((entry) => entry.name === name)
-  if (skill === undefined) throw new Error(`no shipped skill named ${name}`)
-  return skill
-}
-const slidesSkill = skillByName('google-slides-via-browser').markdown
 
 /**
  * The repository ships advice that tells the model which tools to call. Advice
@@ -48,8 +42,7 @@ const slidesSkill = skillByName('google-slides-via-browser').markdown
  */
 describe('the skills this repository ships', () => {
   it('are discovered by name from their own frontmatter', () => {
-    expect(skills.map((skill) => skill.name)).toEqual(['dsh-browser-bridge-guide', 'google-slides-via-browser'])
-    expect(installer.skillNameFromFrontmatter(slidesSkill)).toBe('google-slides-via-browser')
+    expect(skills.map((skill) => skill.name)).toEqual(['dsh-browser-bridge-guide'])
     for (const skill of skills) {
       expect(installer.skillNameFromFrontmatter(skill.markdown)).toBe(skill.name)
     }
@@ -85,21 +78,6 @@ describe('the skills this repository ships', () => {
       expect(mentioned.size, `${skill.name} mentions`).toBeGreaterThan(3)
       expect([...mentioned].filter((name) => !realTools.includes(name)), `${skill.name} unknown tools`).toEqual([])
     }
-  })
-
-  it('point at the pointer tool rather than a hand-copied snippet', () => {
-    expect(BROWSER_TOOL_NAMES).toContain('browser_click_pointer')
-    // A call the model can copy. Which section holds it is not the invariant:
-    // the skill is reorganised as the editor's behaviour is learned, and the
-    // hand-copied snippet this guards against is the fallback, not the tool.
-    expect(slidesSkill).toContain('browser_click_pointer { "selector"')
-  })
-
-  it('hand the guide off to the Slides skill from the guide itself', () => {
-    // Both names ride the same catalog, so a one-line pointer is enough: the
-    // model reads it and asks for the other skill by name.
-    expect(skills.map((skill) => skill.name)).toContain('google-slides-via-browser')
-    expect(skillByName('dsh-browser-bridge-guide').markdown).toContain('`google-slides-via-browser`')
   })
 })
 

@@ -66,9 +66,6 @@ const zh = {
   statusPanel: '侧边栏',
   statusFloating: '浮动弹窗',
   statusHint: '点击工具栏图标时打开哪种形态（默认浮动弹窗）。',
-  secExports: 'Google 导出',
-  openExport: '打开导出目录',
-  openExportHint: '在文件管理器中打开 ~/.dsh/gdrive（按会话存放的导出文件），可自行清理。',
   secLanguage: '界面语言',
   language: '面板、审批卡与通知的语言',
   languageHint: '不跟随浏览器语言：面板、审批卡、系统通知，以及 dsh 里选择页面那两条提问都按它显示；面向模型的工具描述保持英文。',
@@ -142,9 +139,6 @@ const en = {
   statusPanel: 'Side panel',
   statusFloating: 'Floating window',
   statusHint: 'Which form opens when the toolbar icon is clicked (floating window by default).',
-  secExports: 'Google exports',
-  openExport: 'Open export folder',
-  openExportHint: 'Reveal ~/.dsh/gdrive in the file manager (session-named exports) so you can clean it up.',
   secLanguage: 'Interface language',
   language: 'Language of the panel, approval cards and notifications',
   languageHint: 'Not tied to the browser language: the panel, approval cards, notifications, and the two dsh page questions follow it. Model-facing tool descriptions stay English.',
@@ -502,17 +496,7 @@ export function OptionsApp(): ReactElement {
           </label>
         </Section>
 
-        <Section eyebrow="05" title={copy.secExports} hint={copy.openExportHint}>
-          <button
-            type="button"
-            className="button button--quiet"
-            onClick={() => { void sendUiRequest({ type: 'open-export-folder' }) }}
-          >
-            {copy.openExport}
-          </button>
-        </Section>
-
-        <Section eyebrow="06" title={copy.secLanguage}>
+        <Section eyebrow="05" title={copy.secLanguage}>
           <label className="field">
             <span className="field__label">{copy.language}</span>
             <select

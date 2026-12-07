@@ -18,12 +18,6 @@ export const BRIDGE_PATH = '/ext/bridge'
 /** Zero-config discovery endpoint: returns `{ wsUrl }` for the extension. */
 export const BRIDGE_CONFIG_PATH = '/ext/bridge-config'
 
-/** Internal RPC used by the options page to reveal the GDrive export root. */
-export const BRIDGE_OPEN_GDRIVE_FOLDER_METHOD = 'bridge.openGDriveFolder'
-
-/** Internal RPC used by the extension to move a finished download into the session folder. */
-export const BRIDGE_GDRIVE_MOVE_METHOD = 'bridge.gdrive.moveIntoSession'
-
 /**
  * Internal RPC the extension uses to report which language its own UI speaks.
  *
@@ -291,38 +285,6 @@ export function parseBindableTabs(text: unknown): Array<{ id: number; title: str
   return entries
 }
 
-/** Hosts whose `/document/d/…` and `/spreadsheets/d/…` paths this tool can export. */
-export const GDRIVE_EXPORT_HOSTS = ['docs.google.com', 'spreadsheets.google.com', 'drive.google.com'] as const
-
-/** What to tell the model about a Google link that is not an exportable Doc or Sheet. */
-export const GDRIVE_UNSUPPORTED_HINT = 'google_drive_export only handles Google Docs (/document/d/…) and Sheets (/spreadsheets/d/…) links. '
-  + 'For Slides, Drive files, or any other link, read it in the browser instead: browser_navigate to it, then browser_snapshot, '
-  + 'browser_capture, or browser_dom_query.'
-
-/**
- * Which exportable kind a Google link addresses, if any.
- *
- * Both halves classify the same links — the host to decide whether to dispatch
- * the export at all, the extension to build the export URL — and each used to
- * carry its own host list and path patterns. They agreed, but only by
- * maintenance; a change to one would send the model a link the other refused.
- *
- * @param url - the link to classify.
- * @returns `docs`, `sheets`, or undefined when it is neither.
- */
-export function gdriveExportKind(url: string): 'docs' | 'sheets' | undefined {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return undefined
-  }
-  if (!(GDRIVE_EXPORT_HOSTS as readonly string[]).includes(parsed.hostname.toLowerCase())) return undefined
-  if (/\/document\/d\/[^/?#]+/.test(parsed.pathname)) return 'docs'
-  if (/\/spreadsheets\/d\/[^/?#]+/.test(parsed.pathname)) return 'sheets'
-  return undefined
-}
-
 /** Characters a fresh socket may take to present `hello` before it is closed. */
 export const HELLO_TIMEOUT_MS = 5_000
 
@@ -350,7 +312,9 @@ export const LEGACY_PROTO = 1
  * {@link TOOLSET_TEXT_FIND} adds text search to `browser_get_text`;
  * {@link TOOLSET_PAGE_IMAGE} adds `browser_image` (a page picture by
  * reference); {@link TOOLSET_POINTER_CLICK} adds `browser_click_pointer`;
- * {@link TOOLSET_SLIDES_OPEN_PAGE} adds `browser_slides_open_page`;
+ * {@link TOOLSET_SLIDES_OPEN_PAGE} is retired — it used to add
+ * `browser_slides_open_page`, which has been removed; its number stays
+ * reserved so the handshake keeps matching an extension that declares it;
  * {@link TOOLSET_SELECT_OPTION} adds the `option` argument to `browser_click`
  * and the `options` field to `browser_dom_query` (a native `<select>` cannot be
  * operated by a synthetic click); {@link TOOLSET_JS_DEBUG} adds
@@ -379,7 +343,11 @@ export const TOOLSET_PAGE_IMAGE = 3
 /** Level that first ships `browser_click_pointer`, the full press sequence. */
 export const TOOLSET_POINTER_CLICK = 4
 
-/** Level that first ships `browser_slides_open_page`, a deck jump by page. */
+/**
+ * Retired level: it used to first ship `browser_slides_open_page`, a deck jump
+ * by page that has since been removed. The number is kept so an installed
+ * extension that declares toolset 8 still agrees with this half.
+ */
 export const TOOLSET_SLIDES_OPEN_PAGE = 5
 
 /** Level that first chooses a `<select>` option (`browser_click { option }`) and reads one's options (`browser_dom_query { fields: ["options"] }`). */
@@ -790,4 +758,3 @@ function isToolError(value: unknown): value is ToolError {
     && typeof (value as Record<string, unknown>).code === 'string'
     && typeof (value as Record<string, unknown>).message === 'string'
 }
-

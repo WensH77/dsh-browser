@@ -5,9 +5,9 @@
  * The bridge mounts its own upgrade route (`/ext/bridge`) on the host
  * webserver, OUTSIDE the /api trust fence — so it brings its own bearer-token
  * authentication (first frame `hello` within HELLO_TIMEOUT_MS). It is a pure
- * tool channel: it carries browser tool frames plus the six bridge-internal
- * RPCs (gdrive move/folder reveal, the UI-language and tool-waiting reports,
- * and the update command) and no chat or gateway passthrough. Tools execute by dispatching `tool.call` frames to the
+ * tool channel: it carries browser tool frames plus the four bridge-internal
+ * RPCs (the UI-language and tool-waiting reports, the bindings report, and
+ * the update command) and no chat or gateway passthrough. Tools execute by dispatching `tool.call` frames to the
  * connected extension, which performs the action in the tab explicitly
  * controlled by the user.
  *
@@ -17,12 +17,10 @@
  * @module dsh-bridge-browser
  */
 
-import { describeRetention, nodeRetentionIo, pruneExports } from './gdrive-retention.ts'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, unlink } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import type { ServerResponse } from 'node:http'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -30,7 +28,6 @@ import type {} from '@deepseek-ai/dsh-attachment'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { WebAdmission, WebAuthRequest, WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
-import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { BridgeServer, isLoopbackAddress } from './server.ts'
 import { registerBrowserTools } from './tools.ts'
 import { syncBundledExtension } from './extension-assets.ts'
@@ -55,74 +52,6 @@ const DEFAULT_TOOL_TIMEOUT_MS = 90_000
 
 /** Default cap on interactive inventory items per snapshot. */
 const DEFAULT_MAX_INTERACTIVE_ITEMS = 60
-
-function sanitizePathSegment(value: string): string {
-  const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
-  return cleaned === '' ? 'export' : cleaned.slice(0, 80)
-}
-
-/**
- * The part of the workspace service this plugin reads.
- *
- * The service is registered as `workspaceRegistry` (see
- * `@deepseek-ai/dsh-workspace`, which declares `Context.workspaceRegistry`),
- * and it is not one of this plugin's `inject` entries, so it is looked up
- * optionally: with no registry there is nothing archived, and nothing is
- * removed.
- */
-interface WorkspaceArchiveSource {
-  /** The registry-global archive set; sessions hidden from every surface. */
-  archivedSessionIds: readonly string[]
-}
-
-/** The plugin context slice used for retention lookups and logging. */
-interface RetentionContext {
-  get(key: string): unknown
-  logger?: { info(message: string): void; warn(message: string): void }
-}
-
-/** Read the archive set, treating an absent service or a fault as "nothing archived". */
-function archivedSessionIdsOf(ctx: RetentionContext): readonly string[] {
-  try {
-    const registry = ctx.get('workspaceRegistry') as Partial<WorkspaceArchiveSource> | undefined
-    return Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds : []
-  } catch {
-    return []
-  }
-}
-
-/**
- * Run one retention pass over the export root and log what it did.
- *
- * Never rejects: this is called from the plugin's startup path, and a disk
- * problem there must not keep the bridge from loading.
- *
- * @param ctx - plugin context (workspace service and logger).
- * @param root - the export root.
- */
-async function pruneGdriveExports(ctx: RetentionContext, root: string): Promise<void> {
-  try {
-    const outcome = await pruneExports(nodeRetentionIo(root), archivedSessionIdsOf(ctx))
-    ctx.logger?.info(describeRetention(outcome))
-  } catch (error: unknown) {
-    ctx.logger?.warn(`browser bridge: gdrive retention failed — ${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
-/** Reveal a folder in the system file manager (host side). */
-function openFolder(path: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const opener = process.platform === 'darwin' ? 'open'
-      : process.platform === 'win32' ? 'explorer'
-        : 'xdg-open'
-    const child = spawn(opener, [path], { stdio: 'ignore' })
-    child.once('error', reject)
-    child.once('exit', (code) => {
-      if (code === 0) resolve()
-      else reject(new Error(`${opener} exited with code ${String(code)}`))
-    })
-  })
-}
 
 /** Plugin config: deployment-varying tunables only; the wire contract stays fixed. */
 export interface Config {
@@ -444,17 +373,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   const tokenRes = await resolveToken(resolved.token)
 
-  const gdriveRoot = dshHomePath('gdrive')
-  // Reclaim exported files whose session has been archived and whose directory
-  // is past the retention window. Startup-only, never throwing: a full disk
-  // must not stop the bridge from loading, and an unarchived session's exports
-  // are never touched. Runs detached from the rest of `apply` so a slow
-  // filesystem cannot delay the handshake path.
-  void pruneGdriveExports(ctx, gdriveRoot)
   // Keep the directory Chrome loads in step with this build without rerunning
   // the installer: a rebuild plus a browser reload is then the whole update.
-  // Detached like the retention pass — a slow or read-only disk must not delay
-  // startup, and syncBundledExtension reports its faults instead of throwing.
+  // Detached — a slow or read-only disk must not delay startup, and
+  // syncBundledExtension reports its faults instead of throwing.
   void syncBundledExtension().then((result) => {
     if (result.status === 'synced') {
       ctx.logger.info(`browser bridge: extension mirror refreshed (${result.files} files) at ${result.target}`)
@@ -476,24 +398,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     onCapabilities: (caps) => {
       latestCaps = caps
       capabilitiesSync?.(caps)
-    },
-    openGDriveFolder: async () => {
-      await mkdir(gdriveRoot, { recursive: true })
-      await openFolder(gdriveRoot)
-    },
-    gdriveMoveIntoSession: async (sourcePath, sessionId) => {
-      const base = basename(sourcePath)
-      if (base === '' || base === '.' || base === '..') throw new Error('invalid download path')
-      const sessionDir = join(gdriveRoot, sanitizePathSegment(sessionId))
-      await mkdir(sessionDir, { recursive: true })
-      const target = join(sessionDir, base)
-      try {
-        await rename(sourcePath, target)
-      } catch {
-        await copyFile(sourcePath, target)
-        await unlink(sourcePath).catch(() => {})
-      }
-      return { filePath: target }
     },
     caps: {
       // This host's handshake version: an extension built after this plugin
@@ -664,8 +568,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         + 'refuses, or a refusal names a route that cannot work for this content, stop and tell the user what contradicted and what you need, instead of '
         + 'probing the policy with trial calls. A refused call is not a transient error — follow the route the refusal names instead of retrying '
         + 'variants of it. '
-        + 'Only /document/d/… and /spreadsheets/d/… links go to google_drive_export, and every other Google link — Slides included — is a page '
-        + 'to open with browser_navigate, never through an HTML view or a page tool. '
+        + 'Do not operate Google file links — Docs, Sheets, Slides, Drive files — with the browser tools unless the user explicitly asks; '
+        + 'by default say that this bridge does not drive Google files and leave the link alone. When the user does ask, treat it as '
+        + 'an ordinary page: open it with browser_navigate and read it there, never through an HTML view or a reader proxy. '
         + 'One session operates the browser at a time: if another session already holds the controlled tab, binding fails and names that session, and so '
         + 'does a first browser_navigate. Nothing runs in that case — ask the user to press Unbind in the dsh browser panel (or to keep working in the '
         + 'other session and bring its answer back here) instead of retrying the call. When a browser tool reports that no page is bound, or that the '

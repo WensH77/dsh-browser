@@ -198,7 +198,7 @@ describe('allowsSessionScope', () => {
     for (const action of ['browser_network', 'browser_headers', 'browser_dialog', 'browser_eval', 'browser_debug', 'browser_cookies', 'browser_back', 'browser_forward']) {
       expect(isSessionScopableAction(action), action).toBe(true)
     }
-    for (const action of ['browser_navigate', 'browser_click', 'browser_console', 'browser_snapshot', 'gdrive.fetch']) {
+    for (const action of ['browser_navigate', 'browser_click', 'browser_console', 'browser_snapshot']) {
       expect(isSessionScopableAction(action), action).toBe(false)
     }
   })

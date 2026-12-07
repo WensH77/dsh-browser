@@ -220,9 +220,13 @@ describe('real Loader composition', () => {
     expect(browserPrompt).toContain('browser_image')
     expect(browserPrompt).toContain('do not script several browser_eval rounds')
     expect(browserPrompt).toContain('stop and tell the user what contradicted')
-    // Slides is an ordinary page now that the export narrowed to Docs/Sheets:
-    // the prompt must not still route every Drive link to the exporter.
-    expect(browserPrompt).toContain('every other Google link — Slides included — is a page')
+    // Google file links are off-limits by default (the exporter that used to
+    // handle them is gone), and an explicit request downgrades them to an
+    // ordinary page rather than to a dedicated tool.
+    expect(browserPrompt).toContain('Do not operate Google file links — Docs, Sheets, Slides, Drive files — with the browser tools')
+    expect(browserPrompt).toContain('unless the user explicitly asks')
+    expect(browserPrompt).toContain('open it with browser_navigate and read it there')
+    expect(browserPrompt).not.toContain('google_drive_export')
     expect(browserPrompt).not.toContain('are not readable as web pages')
     expect(browserPrompt).not.toMatch(/\p{Script=Han}/u)
 

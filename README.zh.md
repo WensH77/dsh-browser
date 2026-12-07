@@ -75,7 +75,6 @@ cd ~/.dsh/dsh-browser && pnpm start
 | `browser_block` / `browser_headers` | 阻断匹配的请求，或改写请求/响应头；规则装在当时受控的标签页上，清规则、关标签页或浏览器会话结束才失效 |
 | `browser_click` | 按编号或 CSS 选择器点击；目标为原生 `<select>` 时用 `option` 按值或可见文本选中 |
 | `browser_click_pointer` | 在元素中心派发完整指针事件序列；用于 Google Slides 这类画布编辑器的「点击回报成功但页面没反应」 |
-| `browser_slides_open_page` | 按页码打开 Slides 演示文稿的某一页，比点胶片栏缩略图可靠 |
 | `browser_type` / `browser_press` / `browser_scroll` | 输入文本（`replace` 清空重填，兼容 React/Vue 受控组件）、按键、滚动视口 |
 | `browser_navigate` / `browser_back` / `browser_forward` / `browser_reload` | 受控标签页内的导航、历史前进后退与刷新 |
 | `browser_get_text` | 读局部或懒加载文本；`find` 按文本定位并返回有界窗口 |
@@ -84,15 +83,14 @@ cd ~/.dsh/dsh-browser && pnpm start
 | `browser_wait` | 等页面加载与渲染稳定 |
 | `browser_bind_interactive` | 列出可绑定页面（最多 60 个），让用户选一个并绑定本会话；它总是询问，即使只开了一个页面 |
 | `browser_status` / `browser_setup` / `browser_update` | 桥接自检、重新镜像扩展文件并把加载路径复制到剪贴板、打印本机的更新命令 |
-| `google_drive_export` | 导出 Google Docs 或 Sheets：Docs 出 Markdown（为空则 HTML），Sheets 下载后问分析哪个 sheet 并落成 CSV；只认这两类链接，其它 Google 链接按普通页面读 |
 
 † 这六个工具走 `chrome.debugger`，由扩展设置里的**「允许浏览器调试」**控制，首次安装时是关闭的。关着的时候插件根本不注册它们，模型看不到也调不到；打开后桥接会重连，能力随握手带过来。`browser_snapshot` 本身不受影响，但它默认附带的那张截图同样要调试器，关着时只返回文本并说明原因。同一标签页开着 DevTools 时 Chrome 拒绝第二个调试器，工具会直接说这一点。
 
-另有一道**扩展工具集级别**的门槛：`browser_cookies`、`browser_click` 的 `option`、`browser_slides_open_page`、`browser_click_pointer`、`browser_image`、`browser_get_text` 的 `find`、CSS 选择器目标，都是逐级加进来的（级别 1–8）。旧扩展构建缺这些工具或参数，`browser_status` 会报出两边级别不一致并建议重载扩展。`browser_cookies` 要级别 8：扩展停在 7 时它会直接消失，而调试开关与它无关；真拿不到 `chrome.debugger`（企业策略、或 Chrome 老于 116）时它会报 unsupported。
+另有一道**扩展工具集级别**的门槛：`browser_cookies`、`browser_click` 的 `option`、`browser_click_pointer`、`browser_image`、`browser_get_text` 的 `find`、CSS 选择器目标，都是逐级加进来的（级别 1–8）。旧扩展构建缺这些工具或参数，`browser_status` 会报出两边级别不一致并建议重载扩展。`browser_cookies` 要级别 8：扩展停在 7 时它会直接消失，而调试开关与它无关；真拿不到 `chrome.debugger`（企业策略、或 Chrome 老于 116）时它会报 unsupported。
 
 ## 审批与信任
 
-写操作默认失败关闭，没有你的批准什么都不做：`browser_click`、`browser_click_pointer`、`browser_type`、`browser_press`、`browser_navigate`、`browser_back`、`browser_forward`、`browser_reload`、`browser_block`，以及 Google Drive 导出。被拒绝或没人应答的调用不会发出任何请求。
+写操作默认失败关闭，没有你的批准什么都不做：`browser_click`、`browser_click_pointer`、`browser_type`、`browser_press`、`browser_navigate`、`browser_back`、`browser_forward`、`browser_reload`、`browser_block`。被拒绝或没人应答的调用不会发出任何请求。
 
 审批卡上有两种长期选项：
 
@@ -103,7 +101,7 @@ cd ~/.dsh/dsh-browser && pnpm start
 
 页面读取由设置里的**页面内容共享**决定，作用于 `browser_snapshot`、`browser_get_text`、`browser_dom_query`、`browser_image`、`browser_capture`、`browser_console` 和 `browser_network`：默认「自动共享」，只读受控标签页、不额外弹窗；「每次询问」逐次确认，可以只允许一次或切回自动；「关闭」完全阻断。读到的页面文字会发给当前选择的模型。
 
-导航默认只能去当前受控页所在的主机；换主机要先绑定到目标页、或用会话的首次导航（它会开一个新标签并绑给这个会话），要放开得在设置里打开**允许跨域导航**。设置里另有一份**禁止的站点**，命中即拒绝读取和操作。Google Drive 导出走同一套审批：按文档所在的站点授权，信任之后不再询问。
+导航默认只能去当前受控页所在的主机；换主机要先绑定到目标页、或用会话的首次导航（它会开一个新标签并绑给这个会话），要放开得在设置里打开**允许跨域导航**。设置里另有一份**禁止的站点**，命中即拒绝读取和操作。
 
 审批卡出现在 dsh 页面里，所以你得能切回去点它。60 秒无人应答就超时，超时后重发同一调用会重新弹卡。
 
@@ -187,6 +185,6 @@ scripts/install-skills.mjs         技能安装（安装器的第 3 步）
 docs/                              升级记录与调研笔记
 ```
 
-两半各自的细节见[桥接插件 README](packages/browser/bridge-browser/README.zh.md)和[扩展 README](extensions/dsh-browser/README.zh.md)；操作经验见 `.dsh/skills/` 下的两个技能。
+两半各自的细节见[桥接插件 README](packages/browser/bridge-browser/README.zh.md)和[扩展 README](extensions/dsh-browser/README.zh.md)；操作经验见 `.dsh/skills/` 下的技能。
 
 本仓库 fork 自 [omdsh-dev/dsh-browser](https://github.com/omdsh-dev/dsh-browser)。

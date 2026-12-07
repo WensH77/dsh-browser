@@ -30,12 +30,6 @@ const STATE_CHANGING_ACTIONS = new Set([
   'browser_forward',
   'browser_reload',
 ])
-/**
- * Background-answered downloads that spend the user's signed-in session on a
- * remote origin. They are approved exactly like an action: origin-scoped,
- * trustable, and skippable once that origin is trusted.
- */
-const REMOTE_FETCH_ACTIONS = new Set(['gdrive.fetch'])
 
 /** Consent policy knobs the background mirrors from user settings. */
 export interface ActionTrustPolicy {
@@ -64,26 +58,6 @@ export function approvalPromptForCall(
       summary: localized(locale, 'Replace or block a network response on the current page', '替换或阻断当前页面的某个网络响应'),
       origins: uniqueOrigins(frames, frames),
       canTrust: false,
-    }
-  }
-
-  if (REMOTE_FETCH_ACTIONS.has(call.name)) {
-    // Consent is about the file's origin: the user trusts a document host, not
-    // one particular file id. The summary keeps the displayed URL origin+path
-    // only, so share links never print their query-string tokens.
-    const url = typeof call.args.url === 'string' ? call.args.url : ''
-    const destination = originFromUrl(url)
-    const shown = displayUrl(url, locale)
-    return {
-      kind: 'action',
-      action: call.name,
-      summary: localized(
-        locale,
-        `Export ${shown} to the session folder using your signed-in browser session`,
-        `使用你已登录的浏览器会话把 ${shown} 导出到会话目录`,
-      ),
-      origins: destination === undefined ? [] : [destination],
-      canTrust: destination !== undefined,
     }
   }
 

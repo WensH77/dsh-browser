@@ -75,7 +75,6 @@ Open any `http://` or `https://` page and wait until the status view says **conn
 | `browser_block` / `browser_headers` | Blocks matching requests, or rewrites request/response headers; scoped to the controlled tab and to the current browser session |
 | `browser_click` | Clicks by inventory number or CSS selector; a native `<select>` is set through `option`, by value or visible text |
 | `browser_click_pointer` | Dispatches a full pointer-event sequence at the element's centre; for canvas editors such as Google Slides, where `browser_click` reports success but nothing happens |
-| `browser_slides_open_page` | Opens one page of a Slides deck by page number, more reliably than pressing filmstrip thumbnails |
 | `browser_type` / `browser_press` / `browser_scroll` | Types text (`replace` clears first, React/Vue controlled components included), presses a key, scrolls the viewport |
 | `browser_navigate` / `browser_back` / `browser_forward` / `browser_reload` | Navigation, history and reload inside the controlled tab |
 | `browser_get_text` | Reads partial or lazily loaded text; `find` locates a phrase and returns a bounded window |
@@ -84,15 +83,14 @@ Open any `http://` or `https://` page and wait until the status view says **conn
 | `browser_wait` | Waits for loading and rendering to settle |
 | `browser_bind_interactive` | Lists the bindable pages and lets the user bind one to this session |
 | `browser_status` / `browser_setup` / `browser_update` | Bridge health report, re-mirroring the extension files, printing this machine's update command |
-| `google_drive_export` | Exports a Google Doc or Sheet; only those two link types, every other Google link is read as an ordinary page |
 
 † These six tools run over `chrome.debugger` and are controlled by **“Allow browser debugging”** in the extension options, which is off after a first install. While it is off the plugin does not register them at all, so the model cannot see them; turning it on reconnects the bridge and the capability arrives with the handshake. `browser_snapshot` itself is unaffected, but the screenshot it attaches by default needs the same debugger — with the switch off it returns text and names the reason. Chrome refuses a second debugger while DevTools is open on the same tab, and the tool says so.
 
-A second gate is the extension's **toolset level**: `browser_cookies`, the `option` argument of `browser_click`, `browser_slides_open_page`, `browser_click_pointer`, `browser_image`, `find` in `browser_get_text`, and CSS selector targets were added level by level (levels 1–8). An older extension build lacks those tools or arguments; `browser_status` reports the level mismatch and tells you to reload the extension.
+A second gate is the extension's **toolset level**: `browser_cookies`, the `option` argument of `browser_click`, `browser_click_pointer`, `browser_image`, `find` in `browser_get_text`, and CSS selector targets were added level by level (levels 1–8). An older extension build lacks those tools or arguments; `browser_status` reports the level mismatch and tells you to reload the extension.
 
 ## Approvals and trust
 
-State-changing calls fail closed — without your approval they do nothing: `browser_click`, `browser_click_pointer`, `browser_type`, `browser_press`, `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload`, `browser_block`, and Google Drive exports. A denied or unanswered call issues no request at all.
+State-changing calls fail closed — without your approval they do nothing: `browser_click`, `browser_click_pointer`, `browser_type`, `browser_press`, `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload`, and `browser_block`. A denied or unanswered call issues no request at all.
 
 An approval card offers two kinds of standing answer:
 
@@ -103,7 +101,7 @@ An approval card offers two kinds of standing answer:
 
 Page reads follow **page content sharing**, which covers `browser_snapshot`, `browser_get_text`, `browser_dom_query`, `browser_image`, `browser_capture`, `browser_console` and `browser_network`. The default, “auto”, reads only the controlled tab with no extra prompt; “ask” confirms each read, either once or by switching back to auto; “off” blocks reads entirely. Text that is read is sent to the selected model.
 
-Navigation reaches only the host of the currently controlled page by default; to switch hosts, bind to the target page or use an unbound session's first navigation, which opens a new tab and binds it. **Allow cross-domain navigation** lifts the restriction. Settings also carry a **blocked sites** list, and a blocked origin refuses both reads and operations. Google Drive exports are approved the same way, scoped to the document's site and skipped once that site is trusted.
+Navigation reaches only the host of the currently controlled page by default; to switch hosts, bind to the target page or use an unbound session's first navigation, which opens a new tab and binds it. **Allow cross-domain navigation** lifts the restriction. Settings also carry a **blocked sites** list, and a blocked origin refuses both reads and operations.
 
 Approval cards appear in the dsh page, so you have to be able to switch back to it and answer. A card that goes unanswered for 60 seconds expires; calling the same tool again re-raises it.
 
@@ -187,6 +185,6 @@ scripts/install-skills.mjs         Skill install (step 3 of the installer)
 docs/                              Upgrade history and research notes
 ```
 
-Each half has its own README: [bridge plugin](packages/browser/bridge-browser/README.md) and [extension](extensions/dsh-browser/README.md). Operating know-how lives in the two skills under `.dsh/skills/`.
+Each half has its own README: [bridge plugin](packages/browser/bridge-browser/README.md) and [extension](extensions/dsh-browser/README.md). Operating know-how lives in the skill under `.dsh/skills/`.
 
 This repository is a fork of [omdsh-dev/dsh-browser](https://github.com/omdsh-dev/dsh-browser).

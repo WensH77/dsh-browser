@@ -116,6 +116,8 @@
 
 | 2026-11-26 | **会话授权保留，但能定位到站点的动作按站点收窄**。起因：用户指出 domain 白名单管不到 `canTrust: false` 的动作（信任检查对它们直接返回 false），而会话授权在信任检查之前短路，于是「在一个测试站点允许了 `browser_cookies`」会连带放过同一会话里的其它站点；要求把可迁移的动作迁到站点级，同时**不删掉会话授权这个能力**。处置：新增 `SITE_SCOPABLE_ACTIONS`（`browser_eval`、`browser_dialog`、`browser_debug`、`browser_cookies`），`scopeLabelForCall` 依次取调用自带的 `url`、cookie 的 `domain`、卡片唯一 origin 作为站点标签，`scopeKeyForCall` 生成 `action@scope`；无法确立单一站点的调用（跨域 frame、`browser_headers`/`browser_block` 的 pattern、`browser_network` mock、历史前进后退）继续使用动作级 key，行为不变。记录处（`authorizeToolCall`）与检查处（`coveredBySessionGrant`）按同一作用域计算，`virtualToolGate` 调整为先构造 prompt 再查授权。卡片按钮不变，仍提供「本会话内允许」。测试：会话授权新增 2 条（站点 key、跨站不覆盖），扩展全量 648 条通过。 |
 
+| 2026-12-07 | **删掉 Google 文件的两条专用链路：Docs/Sheets 导出与 Slides 跳页**。① 导出链：删除宿主工具 `google_drive_export`、虚拟工具 `gdrive.fetch`（含 `REMOTE_FETCH_ACTIONS` 审批类）、扩展侧 `gdrive-url.ts` 与 `chrome.downloads` 下载+搬移、桥接内部 RPC `bridge.gdrive.moveIntoSession` / `bridge.openGDriveFolder`、`gdrive-retention.ts`（`~/.dsh/gdrive` 保留策略）、选项页「Google 导出 / 打开导出目录」一节、`xlsx` 依赖与扩展的 `downloads` 权限；② Slides 链：删除宿主工具 `browser_slides_open_page`、扩展 action 与面板文案，随仓库发布的 `google-slides-via-browser` 技能一并删除；③ 兼容：`TOOLSET_SLIDES_OPEN_PAGE` 保留为 retired 级别，level 5 映射到 level-4 工具集，握手数字不动，旧扩展不会因此报级别不一致；④ 口径（用户裁定）：宿主提示词改为「Google 文件链接默认不用桥接操作，除非用户明确要求；要求时当普通页面打开」，技能同步要求默认不动，并且不再声称能读 Sheets——导出能力已不存在，Sheets 的单元格是画布，页面文本工具读不到值。版本：扩展 0.1.51 → 0.1.52，桥接 0.0.23 → 0.0.24；测试：插件 242、扩展 634 全过，typecheck 与 build 干净。**清理**：本机 `~/.dsh/gdrive` 不存在，`~/Downloads/dsh-gdrive` 只剩一个 `.DS_Store`，已随之删除；旧导出目录里的文件此后不再有任何入口（选项页按钮已删），需要保留得由用户自己先挪走。 |
+
 ## 开放问题
 
 - **O3 协调事件集合**：tab-affinity 交接时机曾依赖 `turn/start|end`，审批瞬时态依赖 `question/*`；砍聊天后 `question/*`（审批作答方变为宿主标准客户端）的去留需逐条核对扩展后台消费。

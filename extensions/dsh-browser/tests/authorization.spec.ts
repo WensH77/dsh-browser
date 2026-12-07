@@ -56,31 +56,6 @@ describe('approvalPromptForCall', () => {
     expect(approvalPromptForCall(call('browser_capture'), 'auto', FRAMES, 'zh')).toBeUndefined()
   })
 
-  it('gates a Drive export on the file origin, without printing share tokens', () => {
-    const prompt = approvalPromptForCall(
-      call('gdrive.fetch', { url: 'https://docs.google.com/document/d/FILE-ID/edit?usp=sharing&token=secret' }),
-      'auto',
-      FRAMES,
-      'en',
-    )
-
-    expect(prompt).toMatchObject({
-      kind: 'action',
-      action: 'gdrive.fetch',
-      origins: ['https://docs.google.com'],
-      canTrust: true,
-    })
-    expect(prompt?.summary).toContain('https://docs.google.com/document/d/FILE-ID/edit')
-    expect(prompt?.summary).not.toContain('token=secret')
-  })
-
-  it('offers no trust for an export URL without a usable origin', () => {
-    expect(approvalPromptForCall(call('gdrive.fetch', { url: 'not a url' }), 'auto', FRAMES, 'zh'))
-      .toMatchObject({ kind: 'action', action: 'gdrive.fetch', origins: [], canTrust: false })
-    expect(approvalPromptForCall(call('gdrive.fetch', { url: 'file:///etc/hosts' }), 'auto', FRAMES, 'zh'))
-      .toMatchObject({ origins: [], canTrust: false })
-  })
-
   it('classifies the debugging tools: reads stay reads, injections never trust', () => {
     for (const name of ['browser_console', 'browser_network']) {
       expect(approvalPromptForCall(call(name), 'ask', FRAMES, 'en')).toMatchObject({ kind: 'read', action: name, canTrust: false })
