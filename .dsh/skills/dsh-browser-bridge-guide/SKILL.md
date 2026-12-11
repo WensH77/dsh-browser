@@ -14,6 +14,7 @@ description: 任何工作区（any workspace）用 dsh-browser 的 browser_* 工
 |---|---|
 | 读文字、取内嵌图片、截图、PDF | 第二节 |
 | 驱动页面（点、输入、导航），或点了报成功但没反应 | 第一节 |
+| 回到上一页（该用 back 还是 navigate） | 第九节 |
 | 工具报错、行为跟预期不符 | 第三节，按文案对号 |
 | 页面打不开、受保护页、标签页失效 | `page-failure.md` |
 | 审批卡卡住、页面被自动跟随改绑 | `approval-and-binding.md` |
@@ -214,3 +215,14 @@ alert / confirm / prompt 是**浏览器 UI，不是页面内容**：弹窗一开
 ## 八、安装与更新
 
 - 工具连不上、`browser_status` 报扩展文件刚刷新过、或用户问怎么更新时，读 `install-update.md`：Update 按钮给的是已发布版本的命令，要更新本地 checkout 用 `browser_update` 给的那条。
+
+## 九、回到上一页
+
+**永远不要在 PHP 页和表单页上用 `browser_back`。需要回退时，`browser_navigate` 到目标页的 URL。**
+这类页面的一次回退可能让浏览器重发上一个 POST（弹出「确认重新提交表单」）、显示缓存里的
+旧版本、或把页面状态倒回提交前，而工具这边照样报成功。要回到哪一页，就把那一页的
+URL 直接交给 `browser_navigate`；地址栏里拿不到历史 URL 时，先 `browser_snapshot` 读当前
+页上的返回链接（很多业务系统就是 `href` 指向上一页），再 navigate 过去。
+
+**做完了，能指出这一条：**这次回退没有调用 `browser_back`，而是 `browser_navigate` 到目标页
+的 URL；那个 URL 是从哪里拿到的（已知地址、页内链接或快照）。
