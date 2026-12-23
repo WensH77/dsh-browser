@@ -160,7 +160,7 @@ describe('panel layout contract', () => {
     // no amount of scrolling could reach them. The whole feed is rendered now, and the list
     // takes the height that is left and scrolls inside it (asserted in the next test).
     const source = await readFile(resolve(import.meta.dirname, '../src/panel/App.tsx'), 'utf8')
-    expect(source).toContain('{(ui?.recentOps ?? []).map(')
+    expect(source).toContain('{ops.map(')
     expect(source).not.toContain('slice(0, 15)')
     expect(source).not.toContain('.reverse()')
   })

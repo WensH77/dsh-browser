@@ -362,3 +362,27 @@ button {
 .operating__url { font-size: 12px; color: var(--muted); word-break: break-all; line-height: 1.5; margin-top: 4px; }
 .operating__session { margin-top: 6px; font-size: 12px; color: var(--muted); word-break: break-all; }
 .operating__session-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: inherit; }
+
+/* Multi-tab selector in the header. Hidden unless the focused session holds
+   more than one tab, so the single-tab panel stays unchanged. */
+.tab-picker { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 170px; }
+.tab-picker__select {
+  min-width: 0;
+  max-width: 150px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid rgba(128, 128, 128, .35);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+}
+.tab-picker__pending {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: #d97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, .18);
+}

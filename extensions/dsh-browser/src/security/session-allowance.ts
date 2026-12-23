@@ -32,6 +32,8 @@ export interface SessionGrant {
   key: string
   /** When the grant was given; the panel shows nothing older than the session. */
   grantedAt: number
+  /** Tab the grant belongs to; absent for a session-wide grant such as follow. */
+  tabId?: number
 }
 
 /** Why a session's grants went away. */
@@ -42,6 +44,8 @@ export interface SessionGrantRevocation {
   reason: SessionGrantRevocationReason
   /** How many grants were dropped with it. */
   count: number
+  /** Tab the grants belonged to; absent when the whole session was revoked. */
+  tabId?: number
 }
 
 /**
@@ -53,65 +57,100 @@ export interface SessionGrantRevocation {
  * a call with {@link scopeKeyForCall} and store/read the same string.
  */
 export class SessionAllowance {
-  private readonly bySession = new Map<string, Map<string, SessionGrant>>()
-  /** Last revocation per session, until that session is granted something again. */
+  /** session -> (tab bucket -> (grant key -> grant)); bucket -1 is session-wide. */
+  private readonly bySession = new Map<string, Map<number, Map<string, SessionGrant>>>()
+  /** Last revocation per session and tab bucket, until granted something again. */
   private readonly revocations = new Map<string, SessionGrantRevocation>()
 
-  /** Record a grant under a grant key for one session. */
-  remember(sessionId: string, key: string, action: string, now = Date.now()): void {
-    const sid = sessionId.trim()
-    if (sid === '' || key.trim() === '') return
-    const grants = this.bySession.get(sid) ?? new Map<string, SessionGrant>()
-    grants.set(key, { action, key, grantedAt: now })
-    this.bySession.set(sid, grants)
-    // A new grant answers "why was I asked again": the old explanation is stale.
-    this.revocations.delete(sid)
+  private static bucket(tabId: number | undefined): number {
+    return tabId ?? -1
   }
 
-  /** Whether the session already holds this grant key. */
-  allows(sessionId: string | undefined, key: string): boolean {
+  private static revocationKey(sessionId: string, bucket: number): string {
+    return `${sessionId.trim()}\u0000${bucket}`
+  }
+
+  /** Record a grant under a grant key for one session (and optionally one tab). */
+  remember(sessionId: string, key: string, action: string, now = Date.now(), tabId?: number): void {
+    const sid = sessionId.trim()
+    if (sid === '' || key.trim() === '') return
+    const buckets = this.bySession.get(sid) ?? new Map<number, Map<string, SessionGrant>>()
+    const bucket = SessionAllowance.bucket(tabId)
+    const grants = buckets.get(bucket) ?? new Map<string, SessionGrant>()
+    grants.set(key, { action, key, grantedAt: now, ...(tabId === undefined ? {} : { tabId }) })
+    buckets.set(bucket, grants)
+    this.bySession.set(sid, buckets)
+    // A new grant answers "why was I asked again": the old explanation is stale.
+    if (tabId === undefined) {
+      for (const stored of [...this.revocations.keys()]) {
+        if (stored.startsWith(`${sid}\u0000`)) this.revocations.delete(stored)
+      }
+    } else {
+      this.revocations.delete(SessionAllowance.revocationKey(sid, bucket))
+      this.revocations.delete(SessionAllowance.revocationKey(sid, -1))
+    }
+  }
+
+  /** Whether the session (or one of its tabs) already holds this grant key. */
+  allows(sessionId: string | undefined, key: string, tabId?: number): boolean {
     if (sessionId === undefined) return false
-    return this.bySession.get(sessionId.trim())?.has(key) === true
+    const buckets = this.bySession.get(sessionId.trim())
+    const bucket = SessionAllowance.bucket(tabId)
+    return buckets?.get(bucket)?.has(key) === true
   }
 
   /** Grants of one session, newest first; empty for an unknown session. */
-  grantsFor(sessionId: string | undefined): SessionGrant[] {
+  grantsFor(sessionId: string | undefined, tabId?: number): SessionGrant[] {
     if (sessionId === undefined) return []
-    return [...(this.bySession.get(sessionId.trim())?.values() ?? [])]
+    const buckets = this.bySession.get(sessionId.trim())
+    if (buckets === undefined) return []
+    const selected = tabId === undefined ? [...buckets.values()] : [buckets.get(SessionAllowance.bucket(tabId)) ?? new Map<string, SessionGrant>()]
+    return selected.flatMap((grants) => [...grants.values()])
       .sort((a, b) => b.grantedAt - a.grantedAt)
   }
 
   /**
-   * Drop one session's grants and keep the reason.
+   * Drop grants and keep the reason.
    *
-   * The panel has no other way to tell a dropped grant from an expired one: it
-   * only sees that the next call asks again, which reads as "the button did not
-   * work". A session that held nothing records nothing — there is no loss to
-   * explain, and an explanation with no loss would be noise.
-   *
-   * @param sessionId - the session whose binding went away.
-   * @param reason - what happened to the controlled tab.
-   * @returns what was dropped, or undefined when the session held no grant.
+   * Without a tab id this clears every tab of the session (Unbind / rebind);
+   * with one it clears only that tab, leaving the session's other tabs alone.
    */
-  revoke(sessionId: string, reason: SessionGrantRevocationReason): SessionGrantRevocation | undefined {
-    const count = this.grantsFor(sessionId).length
-    const revoked = this.clear(sessionId)
-    if (!revoked) return undefined
-    const revocation: SessionGrantRevocation = { reason, count }
-    this.revocations.set(sessionId.trim(), revocation)
+  revoke(sessionId: string, reason: SessionGrantRevocationReason, tabId?: number): SessionGrantRevocation | undefined {
+    const sid = sessionId.trim()
+    const buckets = this.bySession.get(sid)
+    if (buckets === undefined) return undefined
+    if (tabId === undefined) {
+      const count = this.grantsFor(sid).length
+      if (count === 0) return undefined
+      this.clear(sid)
+      const revocation: SessionGrantRevocation = { reason, count }
+      this.revocations.set(SessionAllowance.revocationKey(sid, -1), revocation)
+      return revocation
+    }
+    const bucket = SessionAllowance.bucket(tabId)
+    const grants = buckets.get(bucket)
+    const count = grants?.size ?? 0
+    if (count === 0) return undefined
+    buckets.delete(bucket)
+    if (buckets.size === 0) this.bySession.delete(sid)
+    const revocation: SessionGrantRevocation = { reason, count, tabId }
+    this.revocations.set(SessionAllowance.revocationKey(sid, bucket), revocation)
     return revocation
   }
 
-  /** The last revocation of one session, until it is granted something again. */
-  revocationFor(sessionId: string | undefined): SessionGrantRevocation | undefined {
+  /** The last revocation of one session (or one of its tabs), until granted again. */
+  revocationFor(sessionId: string | undefined, tabId?: number): SessionGrantRevocation | undefined {
     if (sessionId === undefined) return undefined
-    return this.revocations.get(sessionId.trim())
+    const sid = sessionId.trim()
+    return this.revocations.get(SessionAllowance.revocationKey(sid, SessionAllowance.bucket(tabId)))
   }
 
   /** Drop one session's grants; true when it held any. */
   clear(sessionId: string): boolean {
     const sid = sessionId.trim()
-    this.revocations.delete(sid)
+    for (const stored of [...this.revocations.keys()]) {
+      if (stored.startsWith(`${sid}\u0000`)) this.revocations.delete(stored)
+    }
     return this.bySession.delete(sid)
   }
 

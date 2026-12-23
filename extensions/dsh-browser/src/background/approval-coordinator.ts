@@ -48,12 +48,14 @@ export class ApprovalCoordinator {
     signal: AbortSignal,
     windowId: number,
     sessionId?: string,
+    tabId?: number,
   ): Promise<ApprovalRequestResult> {
     if (signal.aborted) return Promise.resolve({ status: 'cancelled' })
     const request: ApprovalRequest = {
       ...prompt,
       id: crypto.randomUUID(),
       ...(sessionId === undefined ? {} : { sessionId }),
+      ...(tabId === undefined ? {} : { tabId }),
     }
     return new Promise((resolve) => {
       const onAbort = (): void => { this.settle(request.id, { status: 'cancelled' }) }
@@ -76,9 +78,10 @@ export class ApprovalCoordinator {
     this.settle(id, { status: 'decision', decision })
   }
 
-  cancelAll(sessionId?: string): void {
+  cancelAll(sessionId?: string, tabId?: number): void {
     for (const [id, pending] of [...this.pending.entries()]) {
-      if (sessionId === undefined || pending.request.sessionId === sessionId) {
+      if ((sessionId === undefined || pending.request.sessionId === sessionId)
+        && (tabId === undefined || pending.request.tabId === tabId)) {
         this.settle(id, { status: 'cancelled' })
       }
     }

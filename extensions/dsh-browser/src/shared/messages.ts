@@ -24,6 +24,8 @@ export interface RecentOp {
   state: 'running' | 'waiting' | 'done' | 'error' | 'cancelled'
   /** Agent session the operation belongs to (hidden until that session is bound). */
   sessionId?: string
+  /** Tab the operation ran against, so the panel can filter progress by tab. */
+  tabId?: number
   /** Epoch ms when the operation started. */
   startedAt: number
   /** Epoch ms when the operation settled (done/error/cancelled). */

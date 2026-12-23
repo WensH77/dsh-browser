@@ -107,4 +107,22 @@ describe('ApprovalCoordinator', () => {
     await expect(sessionOne).resolves.toEqual({ status: 'decision', decision: 'allow-once' })
     await expect(sessionTwo).resolves.toEqual({ status: 'cancelled' })
   })
+
+  it('cancels approvals for one tab without touching another tab of the same session', async () => {
+    vi.spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce('12345678-1234-4234-8234-123456789ab3')
+      .mockReturnValueOnce('12345678-1234-4234-8234-123456789ab4')
+    const { callbacks, coordinator } = harness(true)
+    const tabOne = coordinator.request(PROMPT, new AbortController().signal, 7, 'session-1', 11)
+    const tabTwo = coordinator.request(PROMPT, new AbortController().signal, 7, 'session-1', 22)
+
+    expect(callbacks.notify).not.toHaveBeenCalled()
+    expect(coordinator.windowId('12345678-1234-4234-8234-123456789ab3')).toBe(7)
+    coordinator.cancelAll('session-1', 11)
+    coordinator.respond('12345678-1234-4234-8234-123456789ab4', 'allow-once')
+
+    await expect(tabOne).resolves.toEqual({ status: 'cancelled' })
+    await expect(tabTwo).resolves.toEqual({ status: 'decision', decision: 'allow-once' })
+  })
+
 })

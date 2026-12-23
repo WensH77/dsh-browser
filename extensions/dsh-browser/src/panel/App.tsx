@@ -8,6 +8,7 @@ import { decisionButtons } from './approval-buttons.ts'
 import { applySessionGrantsPush, grantsLine, revocationLine, type SessionGrantsView } from './session-grants.ts'
 import { showsReconnect } from './reconnect-visibility.ts'
 import { requestUpdateCommand, updateButtonView, type UpdateOutcome } from './update-command.ts'
+import { approvalsForTab, grantsForTab, opsForTab, pendingTabIds, revocationForTab, tabLabel } from './tab-view.ts'
 
 /**
  * The panel's strings, one object per language.
@@ -57,6 +58,8 @@ export const zh = {
   revokedCountAfter: ' 项授权）',
   read: '读取',
   action: '操作',
+  tabSelector: '查看标签页',
+  pendingOnTab: '该标签页有待审批的授权',
   operations: '最近操作',
   opRunning: '执行中',
   opWaiting: '等待中',
@@ -142,6 +145,8 @@ export const en = {
   revokedCountAfter: ' grant(s))',
   read: 'Read',
   action: 'Action',
+  tabSelector: 'View tab',
+  pendingOnTab: 'This tab has a pending approval',
   operations: 'Operations',
   opRunning: 'Running',
   opWaiting: 'Waiting',
@@ -253,6 +258,8 @@ export function App(): ReactElement {
   const [logCopy, setLogCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   /** Feedback for the Update button, the same shape for the same reason. */
   const [updateOutcome, setUpdateOutcome] = useState<UpdateOutcome>('idle')
+  /** Tab currently shown in the panel; independent of what the agent operates. */
+  const [selectedTabId, setSelectedTabId] = useState<number | null>(null)
 
   /**
    * Copy the host's update command.
@@ -343,11 +350,18 @@ export function App(): ReactElement {
   const copy = copyFor(locale)
   const controlled = ui?.controlled ?? null
   const operating = connected && controlled !== null
-  const pending = ui?.pendingApprovals ?? []
-  const ops = ui?.recentOps ?? []
+  const boundTabs = ui?.affinity?.tabs ?? []
+  const multiTab = boundTabs.length > 1
+  const selectedTab = boundTabs.find((tab) => tab.tabId === selectedTabId)
+    ?? boundTabs.find((tab) => tab.tabId === ui?.affinity?.currentTabId)
+    ?? boundTabs[0]
+  const selectedTabKey = selectedTab?.tabId
+  const pendingOnTabs = pendingTabIds(ui?.pendingApprovals ?? [])
+  const pending = approvalsForTab(ui?.pendingApprovals ?? [], multiTab, selectedTabKey)
+  const ops = opsForTab(ui?.recentOps ?? [], multiTab, selectedTabKey)
   const grantsView: SessionGrantsView = {
-    grants: ui?.sessionGrants ?? [],
-    grantRevocation: ui?.grantRevocation ?? null,
+    grants: grantsForTab(ui?.sessionGrants ?? [], multiTab, selectedTabKey),
+    grantRevocation: revocationForTab(ui?.grantRevocation ?? null, multiTab, selectedTabKey),
   }
   const showsGrants = grantsView.grants.length > 0 || grantsView.grantRevocation !== null
   const updateButton = updateButtonView(state, updateOutcome, copy)
@@ -358,6 +372,26 @@ export function App(): ReactElement {
         <span className={`dot ${connected ? 'dot--on' : 'dot--off'}`} />
         <span className="panel__state">{statusLabel(state, copy)}</span>
         <span className="panel__header-fill" />
+        {multiTab && selectedTab !== undefined && (
+          <span className="tab-picker">
+            <select
+              className="tab-picker__select"
+              aria-label={copy.tabSelector}
+              title={copy.tabSelector}
+              value={selectedTab.tabId}
+              onChange={(event) => setSelectedTabId(Number(event.target.value))}
+            >
+              {boundTabs.map((tab) => (
+                <option key={tab.tabId} value={tab.tabId}>
+                  {pendingOnTabs.has(tab.tabId) ? '● ' : ''}{tabLabel(tab, boundTabs)}
+                </option>
+              ))}
+            </select>
+            {pendingOnTabs.has(selectedTab.tabId) && (
+              <span className="tab-picker__pending" role="img" aria-label={copy.pendingOnTab} title={copy.pendingOnTab} />
+            )}
+          </span>
+        )}
         {/* Only the terminal state gets it: see `reconnect-visibility.ts` for
             why a healthy or already-retrying connection must not. */}
         {showsReconnect(state) && (
@@ -434,7 +468,7 @@ export function App(): ReactElement {
                   The whole feed is rendered now, not the newest 15: the store already
                   caps it at 30, and dropping everything older made the earliest
                   operations unreachable rather than merely off-screen. */}
-              {(ui?.recentOps ?? []).map((op) => {
+              {ops.map((op) => {
                 const stateText = opStateLabel(op.state, copy)
                 const noMatchText = noMatchLabel(op, copy)
                 const code = opCode(op)

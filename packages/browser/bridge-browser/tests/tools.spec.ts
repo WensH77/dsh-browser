@@ -345,7 +345,7 @@ describe('registerBrowserTools', () => {
     // one BRIDGE_TOOLSET names — is where the tool first exists.
     for (const name of COOKIE_TOOL_NAMES) expect(tools.names()).toContain(name)
     expect(Object.keys(params(cookie()))).toEqual([
-      'action', 'url', 'domain', 'path', 'name', 'value', 'httpOnly', 'secure', 'sameSite', 'expires',
+      'action', 'url', 'domain', 'path', 'name', 'value', 'httpOnly', 'secure', 'sameSite', 'expires', 'tab',
     ])
     await (cookie().execute as (a: unknown, e: typeof exec) => Promise<unknown>)({ action: 'get' }, exec)
     expect(requestTool).toHaveBeenCalledWith('browser_cookies', { action: 'get' }, exec.signal, 1_000)

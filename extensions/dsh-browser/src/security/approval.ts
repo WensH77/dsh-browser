@@ -53,6 +53,8 @@ export interface ApprovalRequest extends ApprovalPrompt {
   id: string
   /** Agent session that requested the browser operation, when known. */
   sessionId?: string
+  /** Tab the request belongs to, so the panel can route cards by tab. */
+  tabId?: number
 }
 
 export function isApprovalDecision(value: unknown): value is ApprovalDecision {

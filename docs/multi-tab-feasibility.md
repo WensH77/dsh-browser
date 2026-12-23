@@ -1,6 +1,6 @@
 # 调研：单会话多 tab（dsh-browser）
 
-> 状态：调研完成，方案定稿，未实施。2026-10-21。
+> 状态：已按 2026-12-23 的最终口径实施：默认单 tab、最多 2 个、仅用户明确要求时追加、平时不暴露；数据模型与上限可扩展。
 >
 > 范围：一个 dsh 对话会话（sessionId 由宿主的 `exec.agent.id` 提供）绑定多个受控 Chrome tab；页面工具按 tab id 寻址；串行操作，不做同一 step 内的并行；跨会话独占保留。
 >
@@ -254,3 +254,19 @@
 - 2026-10-20：复核确认宿主默认串行（`isConcurrencySafe` 缺省 exclusive），并行需额外成本；跨会话独占存在 TOCTOU。
 - 2026-10-21：用户确认串行即可，agent 在两个 tab 之间切换操作；去掉并行相关改动。
 - 2026-10-21：工具面口径定为“每次调用带 tab id”，`browser_list_tabs` 列出 id；N=1 可选、N≥2 必填。
+
+
+## 14. 2026-12-23 最终口径与落地记录
+
+这一版按“默认不暴露、用户明确要求才用、上限不写死”的约束落地：
+
+- **默认仍是单 tab**：工具面不新增模型可见的 `browser_list_tabs`、不新增专门的“多 tab 模式”工具，系统提示与 skill 不宣传该能力。
+- **只在用户要求时追加**：`browser_bind_interactive` 增加 `additional` 参数。默认或 `additional=false` 仍是一次普通重绑（替换本会话已有 tab，并撤销旧授权/待审）；只有用户明确要求“再绑一个 tab 做对照/另一任务”时才传 `additional=true`，把选中的 tab 追加到本会话并提升为当前 tab，旧 tab 及其授权保留。
+- **2 是默认值，不是结构限制**：`TabAffinityController` 内部是 `sessionId -> Map<tabId, AffinityTab>` 加每会话 `currentTabId`；上限是 `DEFAULT_MAX_TABS_PER_SESSION = 2`，也可通过构造参数调整或传 `Infinity` 取消上限。测试覆盖了 3 个 tab 与显式更大/无上限的控制器。
+- **工具寻址**：所有页面工具带可选 `tab` 参数；会话只绑 1 个 tab 时省略即可，绑了 2 个及以上时必须显式带 `tab`，否则返回 `tab-required` 并列出已绑 tab；带未绑定 id 返回 `tab-not-bound`，不触发选页重试。多 tab 会话中每个成功结果前会标明本次使用的 tab。
+- **按 tab 隔离**：会话授权存储桶按 `(session, tabId)` 分开；审批请求带 `tabId`，`ApprovalCoordinator.cancelAll` 支持按 tab 过滤；操作记录带 `tabId`。关闭一个 tab 只撤销该 tab 的授权与待审，其余 tab 继续可用；只有最后一个 tab 关闭才进入丢失/选页。
+- **面板展示**：仅在当前会话绑定超过 1 个 tab 时，在 Connected 行右侧显示 tab 选择器（默认隐藏）。切换选择器只切换面板查看对象，不改变 agent 操作目标或 Chrome 激活 tab。待审批卡片、会话授权、最近操作按选中 tab 过滤；任一 tab 有待审授权时，该选项旁亮提示灯（选中项旁也有一枚圆点），新审批到达不自动跳选项。
+- **持久化**：记录升级为 `version: 2`（`sessionTabs: Record<sessionId, AffinityTab[]>` + `currentTabs`），仍兼容读取旧的单 tab `{ controlledTabId, sessionTabs }` 记录。
+- **并发与资源**：仍按串行切换设计，不改宿主并行调度。`bindings` 上报摊平成每个 (session, tab) 一条并带 `current` 标记；eager debugger 上限至少覆盖默认 2 个 tab。
+- **验证**：扩展侧 648 项测试、宿主侧 244 项测试全部通过；新增用例覆盖多 tab 亲和/上限/恢复/替换、按 tab 授权隔离、按 tab 取消审批、面板过滤与提示灯、宿主工具 `tab` 透传与 `additional` 绑定开关。
+- **已知边界**：DSH 的工具注册是全局的，无法按会话动态隐藏参数；因此“平时不暴露”落在默认行为、默认 UI 隐藏、不新增宣传性工具/提示词/文档入口和 `additional` 显式开关上，页面工具的 JSON Schema 仍会显示可选的 `tab` 字段。面板选择器使用原生 `<select>`，待审提示在展开选项中用“● ”前缀、在选中项旁用圆点表示。

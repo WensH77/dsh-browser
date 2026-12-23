@@ -393,4 +393,101 @@ describe('TabAffinityController', () => {
     expect(affinity.bindInitial(tab(1), 'session-a')).toBe(true)
     expect(affinity.focusedSession()).toBe('session-a')
   })
+
+  it('holds multiple tabs for one session in a set, not fixed slots', () => {
+    const affinity = new TabAffinityController(3)
+    affinity.observeActive(tab(1))
+    expect(affinity.bindInitial(tab(1), 'session-a')).toBe(true)
+    expect(affinity.addSessionTab('session-a', tab(2))).toBe('added')
+    expect(affinity.addSessionTab('session-a', tab(3))).toBe('added')
+    expect(affinity.tabsForSession('session-a').map((entry) => entry.tabId)).toEqual([1, 2, 3])
+    expect(affinity.getSessionTab('session-a')?.tabId).toBe(3)
+    expect(affinity.snapshot().tabs.map((entry) => entry.tabId)).toEqual([1, 2, 3])
+    expect(affinity.snapshot().currentTabId).toBe(3)
+    // All three are legitimate targets, but a multi-tab session must name one.
+    expect(affinity.resolveTarget('session-a', 1)).toMatchObject({ kind: 'target', tab: { tabId: 1 } })
+    expect(affinity.resolveTarget('session-a')).toMatchObject({ kind: 'tab-required' })
+    expect(affinity.allowsTarget(1, 'session-a')).toBe(true)
+    expect(affinity.allowsTarget(2, 'session-a')).toBe(true)
+    expect(affinity.allowsTarget(9, 'session-a')).toBe(false)
+  })
+
+  it('uses a configurable cap: default 2, explicit larger or unlimited', () => {
+    const two = new TabAffinityController()
+    two.observeActive(tab(1))
+    two.bindInitial(tab(1), 'session-a')
+    expect(two.addSessionTab('session-a', tab(2))).toBe('added')
+    expect(two.addSessionTab('session-a', tab(3))).toBe('full')
+    expect(two.tabsForSession('session-a')).toHaveLength(2)
+    // Re-binding a tab that is already in the set is an update, not a new slot.
+    expect(two.addSessionTab('session-a', tab(2))).toBe('updated')
+
+    const unlimited = new TabAffinityController(Number.POSITIVE_INFINITY)
+    unlimited.observeActive(tab(1))
+    unlimited.bindInitial(tab(1), 'session-a')
+    expect(unlimited.addSessionTab('session-a', tab(2))).toBe('added')
+    expect(unlimited.addSessionTab('session-a', tab(3))).toBe('added')
+    expect(unlimited.tabsForSession('session-a')).toHaveLength(3)
+  })
+
+  it('promotes the surviving tab when one of two closes, and loses only the last', () => {
+    const affinity = new TabAffinityController()
+    affinity.observeActive(tab(1))
+    affinity.bindInitial(tab(1), 'session-a')
+    affinity.addSessionTab('session-a', tab(2))
+    affinity.observeActive(tab(2))
+    expect(affinity.getSessionTab('session-a')?.tabId).toBe(2)
+
+    expect(affinity.removeTab(2)).toBe(true)
+    expect(affinity.hasBinding('session-a')).toBe(true)
+    expect(affinity.tabsForSession('session-a').map((entry) => entry.tabId)).toEqual([1])
+    expect(affinity.resolveTarget('session-a')).toMatchObject({ kind: 'target', tab: { tabId: 1 } })
+
+    expect(affinity.removeTab(1)).toBe(true)
+    expect(affinity.hasBinding('session-a')).toBe(false)
+    expect(affinity.resolveTarget('session-a')).toEqual({ kind: 'lost' })
+  })
+
+  it('rejects a tab that is not bound to this session explicitly', () => {
+    const affinity = new TabAffinityController()
+    affinity.observeActive(tab(1))
+    affinity.bindInitial(tab(1), 'session-a')
+    affinity.addSessionTab('session-a', tab(2))
+
+    expect(affinity.resolveTarget('session-a', 99)).toMatchObject({
+      kind: 'tab-not-bound',
+      requestedTabId: 99,
+    })
+    // Even an empty session reports tab-not-bound for an explicit tab, rather
+    // than falling into a page chooser.
+    expect(affinity.resolveTarget('session-missing', 99)).toMatchObject({
+      kind: 'tab-not-bound',
+      requestedTabId: 99,
+      tabs: [],
+    })
+  })
+
+  it('restores a v2 tab set and its current tab', () => {
+    const affinity = new TabAffinityController()
+    affinity.restoreSessionTabs({ 'session-a': [tab(1), tab(2)] })
+    affinity.restoreCurrentTabs({ 'session-a': 1 })
+    affinity.restoreFocusedSession('session-a')
+
+    expect(affinity.tabsForSession('session-a').map((entry) => entry.tabId)).toEqual([1, 2])
+    expect(affinity.getSessionTab('session-a')?.tabId).toBe(1)
+    expect(affinity.resolveTarget('session-a', 2)).toMatchObject({ kind: 'target', tab: { tabId: 2 } })
+  })
+
+  it('replaces a tab id across every bound tab', () => {
+    const affinity = new TabAffinityController()
+    affinity.observeActive(tab(1))
+    affinity.bindInitial(tab(1), 'session-a')
+    affinity.addSessionTab('session-a', tab(2))
+
+    expect(affinity.replaceTab(1, 9)).toBe(true)
+    expect(affinity.tabsForSession('session-a').map((entry) => entry.tabId)).toEqual([9, 2])
+    expect(affinity.allowsTarget(9, 'session-a')).toBe(true)
+    expect(affinity.allowsTarget(1, 'session-a')).toBe(false)
+  })
+
 })

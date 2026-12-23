@@ -483,7 +483,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           connected: server.hasConnection(),
           supported: server.clientSupportsBindings(),
           revision: report?.revision ?? null,
-          bindings: (report?.bindings ?? []).map(({ sessionId, tabId }) => ({ sessionId, tabId })),
+          bindings: (report?.bindings ?? []).map(({ sessionId, tabId, current }) => ({ sessionId, tabId, ...(current === undefined ? {} : { current }) })),
         })
       } catch (error: unknown) {
         sendJson(res, 500, {

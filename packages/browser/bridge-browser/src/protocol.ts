@@ -86,6 +86,8 @@ export interface BindingEntry {
   windowId: number
   /** The tab's title, for a hover cue; never its URL. */
   title: string
+  /** True for the session's current tab; absent means false. */
+  current?: boolean
 }
 
 /** One full bindings snapshot reported by the extension. */
@@ -98,9 +100,9 @@ export interface BindingsReport {
   /** The session the extension's panel is showing, or null when none is. */
   focusedSessionId: string | null
   /**
-   * Every session holding a tab. The controller currently allows one binding
-   * at a time, so this holds at most one entry; the array shape is what keeps
-   * that an implementation detail rather than a wire decision.
+   * Every (session, tab) binding. A session normally holds one tab and may
+   * hold more only when the user explicitly asked for it, so the array shape
+   * is the stable contract rather than a fixed count.
    */
   bindings: BindingEntry[]
 }
@@ -126,8 +128,9 @@ export function parseBindingsReport(payload: unknown): BindingsReport | undefine
   const bindings: BindingEntry[] = []
   for (const raw of record.bindings) {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
-    const entry = raw as { sessionId?: unknown; tabId?: unknown; windowId?: unknown; title?: unknown }
+    const entry = raw as { sessionId?: unknown; tabId?: unknown; windowId?: unknown; title?: unknown; current?: unknown }
     if (typeof entry.sessionId !== 'string' || entry.sessionId.trim() === '') return undefined
+    if (entry.current !== undefined && typeof entry.current !== 'boolean') return undefined
     if (typeof entry.tabId !== 'number' || !Number.isInteger(entry.tabId) || entry.tabId < 0) return undefined
     if (typeof entry.windowId !== 'number' || !Number.isInteger(entry.windowId) || entry.windowId < 0) return undefined
     if (typeof entry.title !== 'string') return undefined
@@ -136,6 +139,7 @@ export function parseBindingsReport(payload: unknown): BindingsReport | undefine
       tabId: entry.tabId,
       windowId: entry.windowId,
       title: entry.title,
+      ...(entry.current === undefined ? {} : { current: entry.current }),
     })
   }
   return {
@@ -420,6 +424,9 @@ export type ToolErrorCode =
   | 'bridge-closed'
   | 'bad-args'
   | 'internal'
+  | 'tab-required'
+  | 'tab-not-bound'
+  | 'tab-limit'
 
 /** One tool-call failure: stable machine code plus human text for the model. */
 export interface ToolError {

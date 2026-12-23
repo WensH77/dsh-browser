@@ -173,6 +173,24 @@ describe('SessionAllowance', () => {
   })
 })
 
+
+  it('isolates session grants by tab and revokes only the closed tab', () => {
+    const allowances = new SessionAllowance()
+    allowances.remember('session-a', 'browser_eval', 'browser_eval', 1, 11)
+    allowances.remember('session-a', 'browser_eval', 'browser_eval', 2, 22)
+
+    expect(allowances.allows('session-a', 'browser_eval', 11)).toBe(true)
+    expect(allowances.allows('session-a', 'browser_eval', 22)).toBe(true)
+    expect(allowances.allows('session-a', 'browser_eval', 33)).toBe(false)
+    expect(allowances.grantsFor('session-a', 11)).toMatchObject([{ tabId: 11 }])
+
+    expect(allowances.revoke('session-a', 'closed', 11)).toEqual({ reason: 'closed', count: 1, tabId: 11 })
+    expect(allowances.allows('session-a', 'browser_eval', 11)).toBe(false)
+    expect(allowances.allows('session-a', 'browser_eval', 22)).toBe(true)
+    expect(allowances.revocationFor('session-a', 11)).toEqual({ reason: 'closed', count: 1, tabId: 11 })
+    expect(allowances.revocationFor('session-a', 22)).toBeUndefined()
+  })
+
 describe('allowsSessionScope', () => {
   it('is the shared predicate for offering and honoring a session grant', () => {
     const scope = { kind: 'action' as const, action: 'browser_dialog', sessionId: 'session-a' }

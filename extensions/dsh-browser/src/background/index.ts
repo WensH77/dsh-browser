@@ -165,6 +165,13 @@ const BRIDGE_KEEPALIVE_ALARM = 'bridge-keepalive'
 const TAB_AFFINITY_STORAGE_KEY = 'dshTabAffinity'
 
 type StoredTabAffinity =
+  | {
+      version: 2
+      sessionTabs?: Record<string, AffinityTab[]>
+      currentTabs?: Record<string, number>
+      controlledTabId?: number
+      focusedSessionId?: string
+    }
   | { controlledTabId: number; sessionTabs?: Record<string, AffinityTab>; focusedSessionId?: string }
   | { lost: true; sessionTabs?: Record<string, AffinityTab>; focusedSessionId?: string }
 
@@ -439,7 +446,10 @@ function uiState(): UiState {
     pendingApprovals: [...pendingApprovals.values()],
     recentOps: activeOps(),
     sessionGrants: sessionId === null ? [] : sessionGrantsForPanel(sessionId),
-    grantRevocation: sessionId === null ? null : sessionAllowances.revocationFor(sessionId) ?? null,
+    grantRevocation: sessionId === null ? null
+      : sessionAllowances.revocationFor(sessionId, tabAffinity.getSessionTab(sessionId)?.tabId)
+        ?? sessionAllowances.revocationFor(sessionId)
+        ?? null,
     locale: getUiLocale(),
   }
 }
@@ -468,7 +478,7 @@ function broadcastTabAffinity(): void {
  * @param sessionId - the session whose grants changed.
  * @param revocation - what was dropped and why; omitted when a grant was added.
  */
-function broadcastSessionGrants(sessionId: string, revocation?: SessionGrantRevocation): void {
+function broadcastSessionGrants(sessionId: string, revocation?: SessionGrantRevocation, _tabId?: number): void {
   sendUiPush(sessionGrantsPush(sessionId, sessionGrantsForPanel(sessionId), revocation))
 }
 
@@ -493,9 +503,9 @@ async function syncDevtoolsPriming(): Promise<void> {
   await affinityReady
   const wanted = new Set<number>()
   if (settings.allowExtensionDebug && visionAvailable()) {
-    for (const tab of Object.values(tabAffinity.sessionMap())) {
+    for (const tab of tabAffinity.allBoundTabs()) {
       wanted.add(tab.tabId)
-      if (wanted.size >= MAX_PRIMED_TABS) break
+      if (wanted.size >= Math.max(MAX_PRIMED_TABS, tabAffinity.maxTabs())) break
     }
   }
   // Both sets, on purpose: a tab the debug tool attached on demand is not
@@ -674,8 +684,8 @@ const approvals = new ApprovalCoordinator({
   resolved: approvalResolved,
 })
 
-function cancelPendingApprovals(sessionId?: string): void {
-  approvals.cancelAll(sessionId)
+function cancelPendingApprovals(sessionId?: string, tabId?: number): void {
+  approvals.cancelAll(sessionId, tabId)
 }
 
 /**
@@ -701,6 +711,13 @@ function forgetSession(sessionId: string, reason: SessionGrantRevocationReason):
   if (revocation !== undefined || followRevoked) broadcastSessionGrants(sessionId, revocation)
 }
 
+/** Drop one tab's grants and pending approvals, leaving other tabs of the same session intact. */
+function forgetTab(sessionId: string, tabId: number, reason: SessionGrantRevocationReason): void {
+  const revocation = sessionAllowances.revoke(sessionId, reason, tabId)
+  approvals.cancelAll(sessionId, tabId)
+  if (revocation !== undefined) broadcastSessionGrants(sessionId, revocation, tabId)
+}
+
 function summarizeTab(tab: chrome.tabs.Tab): AffinityTab | null {
   if (tab.id === undefined) return null
   return {
@@ -713,20 +730,28 @@ function summarizeTab(tab: chrome.tabs.Tab): AffinityTab | null {
 
 function storedAffinity(): StoredTabAffinity | null {
   const state = tabAffinity.snapshot()
-  const sessionTabs = tabAffinity.sessionMap()
-  const hasSessionTabs = Object.keys(sessionTabs).length > 0
   const focusedSessionId = tabAffinity.focusedSession()
   const focus = focusedSessionId === null ? {} : { focusedSessionId }
-  if (state.controlled !== null) {
+  const sessions = Object.keys(tabAffinity.sessionMap())
+  if (sessions.length > 0) {
+    const sessionTabs: Record<string, AffinityTab[]> = {}
+    const currentTabs: Record<string, number> = {}
+    for (const sid of sessions) {
+      const tabs = tabAffinity.tabsForSession(sid)
+      if (tabs.length === 0) continue
+      sessionTabs[sid] = tabs
+      const current = tabAffinity.getSessionTab(sid)
+      if (current !== undefined) currentTabs[sid] = current.tabId
+    }
     return {
-      controlledTabId: state.controlled.tabId,
-      ...(hasSessionTabs ? { sessionTabs } : {}),
+      version: 2,
+      ...(Object.keys(sessionTabs).length > 0 ? { sessionTabs, currentTabs } : {}),
+      ...(state.controlled === null ? {} : { controlledTabId: state.controlled.tabId }),
       ...focus,
     }
   }
-  return state.status === 'lost'
-    ? { lost: true, ...(hasSessionTabs ? { sessionTabs } : {}), ...focus }
-    : (hasSessionTabs ? { lost: true, sessionTabs, ...focus } : null)
+  if (state.controlled !== null) return { controlledTabId: state.controlled.tabId, ...focus }
+  return state.status === 'lost' ? { lost: true, ...focus } : null
 }
 
 function persistTabAffinity(): void {
@@ -920,7 +945,7 @@ function askFollow(page: AffinityTab, sessionId: string, origin: string, held: A
     canTrust: false,
     ...(crossEnvironment ? { crossEnvironment: true } : {}),
   }
-  void approvals.request(prompt, controller.signal, page.windowId, sessionId).then(async (result) => {
+  void approvals.request(prompt, controller.signal, page.windowId, sessionId, held.tabId).then(async (result) => {
     followPrompt = undefined
     if (result.status !== 'decision') return
     const sessionAllow = crossEnvironment && result.decision === 'allow-in-session'
@@ -1036,11 +1061,22 @@ async function restoreTabAffinity(): Promise<void> {
   let record: StoredTabAffinity | null = null
   try {
     const stored = await chrome.storage.session.get(TAB_AFFINITY_STORAGE_KEY)
-    const candidate = stored[TAB_AFFINITY_STORAGE_KEY] as Partial<StoredTabAffinity> | undefined
+    const candidate = stored[TAB_AFFINITY_STORAGE_KEY] as (Partial<StoredTabAffinity> & { version?: unknown }) | undefined
     const controlledTabId = (candidate as { controlledTabId?: unknown } | undefined)?.controlledTabId
     const focusedSessionId = (candidate as { focusedSessionId?: unknown } | undefined)?.focusedSessionId
     const focus = typeof focusedSessionId === 'string' && focusedSessionId.trim() !== '' ? { focusedSessionId } : {}
-    if (typeof controlledTabId === 'number' && Number.isInteger(controlledTabId) && controlledTabId >= 0) {
+    if ((candidate as { version?: unknown } | undefined)?.version === 2) {
+      const sessionTabs = (candidate as { sessionTabs?: unknown }).sessionTabs
+      const currentTabs = (candidate as { currentTabs?: unknown }).currentTabs
+      const recordV2: Extract<StoredTabAffinity, { version: 2 }> = {
+        version: 2,
+        ...(typeof sessionTabs === 'object' && sessionTabs !== null ? { sessionTabs: sessionTabs as Record<string, AffinityTab[]> } : {}),
+        ...(typeof currentTabs === 'object' && currentTabs !== null ? { currentTabs: currentTabs as Record<string, number> } : {}),
+        ...(typeof controlledTabId === 'number' && Number.isInteger(controlledTabId) && controlledTabId >= 0 ? { controlledTabId } : {}),
+        ...focus,
+      }
+      record = recordV2
+    } else if (typeof controlledTabId === 'number' && Number.isInteger(controlledTabId) && controlledTabId >= 0) {
       const sessionTabs = (candidate as { sessionTabs?: Record<string, AffinityTab> }).sessionTabs
       record = {
         controlledTabId,
@@ -1063,36 +1099,53 @@ async function restoreTabAffinity(): Promise<void> {
   }
 
   if (record?.sessionTabs !== undefined) {
-    const restoredSessions: Record<string, AffinityTab> = {}
-    for (const [sid, storedTab] of Object.entries(record.sessionTabs)) {
-      if (typeof storedTab?.tabId !== 'number' || !Number.isInteger(storedTab.tabId) || storedTab.tabId < 0) continue
-      try {
-        const live = summarizeTab(await chrome.tabs.get(storedTab.tabId))
-        if (live !== null) restoredSessions[sid] = live
-      } catch {
-        // Closed tabs are deliberately pruned so the session fails closed.
+    const restoredSessions: Record<string, AffinityTab[]> = {}
+    for (const [sid, storedTabs] of Object.entries(record.sessionTabs)) {
+      const list = Array.isArray(storedTabs) ? storedTabs : [storedTabs]
+      const liveTabs: AffinityTab[] = []
+      for (const storedTab of list) {
+        if (typeof storedTab?.tabId !== 'number' || !Number.isInteger(storedTab.tabId) || storedTab.tabId < 0) continue
+        try {
+          const live = summarizeTab(await chrome.tabs.get(storedTab.tabId))
+          if (live !== null) liveTabs.push(live)
+        } catch {
+          // Closed tabs are deliberately pruned so the session fails closed.
+        }
       }
+      if (liveTabs.length > 0) restoredSessions[sid] = liveTabs
     }
     tabAffinity.restoreSessionTabs(restoredSessions)
+    if ('version' in record && record.version === 2) {
+      const current: Record<string, number> = {}
+      for (const [sid, tabId] of Object.entries(record.currentTabs ?? {})) {
+        if (restoredSessions[sid]?.some((tab) => tab.tabId === tabId) === true) current[sid] = tabId
+      }
+      tabAffinity.restoreCurrentTabs(current)
+    }
   }
   tabAffinity.restoreFocusedSession(record?.focusedSessionId ?? null)
-  // Bindings are exclusive, but a record written before that was enforced can
-  // name several sessions. Keep the one the panel was showing and release the
-  // rest, so a worker restart cannot leave two sessions on the browser.
+  // Bindings are exclusive across sessions. Keep the one the panel was showing;
+  // additional tabs within that kept session survive.
   for (const dropped of tabAffinity.dropCompetingBindings(tabAffinity.focusedSession())) {
     followReturns.forget(dropped)
     forgetSession(dropped, 'rebind')
   }
 
-  if (record !== null && 'controlledTabId' in record) {
+  if (record !== null && 'controlledTabId' in record && typeof record.controlledTabId === 'number') {
     try {
       const controlled = summarizeTab(await chrome.tabs.get(record.controlledTabId))
       if (controlled === null) tabAffinity.restoreLost()
-      else tabAffinity.restoreControlled(controlled)
+      else {
+        // Rehydrate the controlled marker first, then promote the stored id so
+        // the focused session's current tab matches the panel's last view.
+        tabAffinity.restoreControlled(controlled)
+        const focused = tabAffinity.focusedSession()
+        if (focused !== null) tabAffinity.promoteTab(focused, controlled.tabId)
+      }
     } catch {
       tabAffinity.restoreLost()
     }
-  } else if (record?.lost === true) {
+  } else if (record !== null && 'lost' in record && record.lost === true) {
     tabAffinity.restoreLost()
   }
 
@@ -1338,12 +1391,55 @@ function scheduleLateReconnect(sessionId: string): void {
   lateReconnectTimers.set(sid, setTimeout(tick, RECONNECT_POLL_MS * 4))
 }
 
+function boundTabsSummary(tabs: AffinityTab[]): string {
+  return tabs.map((tab) => `tab ${tab.tabId}: ${tab.title || tab.url}`).join('; ')
+}
+
+function tabRequiredAnswer(tabs: AffinityTab[]): ToolAnswer {
+  return {
+    ok: false,
+    error: {
+      code: 'tab-required',
+      message: `This session has more than one bound tab, so this call must say which one with the "tab" argument. Bound tabs: ${boundTabsSummary(tabs)}.`,
+    },
+  }
+}
+
+function tabNotBoundAnswer(tabs: AffinityTab[], requestedTabId: number): ToolAnswer {
+  return {
+    ok: false,
+    error: {
+      code: 'tab-not-bound',
+      message: `Tab ${requestedTabId} is not bound to this session. Bound tabs: ${tabs.length === 0 ? 'none' : boundTabsSummary(tabs)}.`,
+    },
+  }
+}
+
+/** Prefix results with their tab only once the session actually holds more than one. */
+function withTabContext(answer: ToolAnswer, sessionId: string | undefined, tabId: number | undefined): ToolAnswer {
+  if (!answer.ok || sessionId === undefined || tabId === undefined) return answer
+  const tabs = tabAffinity.tabsForSession(sessionId)
+  if (tabs.length <= 1) return answer
+  const line = `Using tab ${tabId} — ${tabs.find((tab) => tab.tabId === tabId)?.url ?? 'bound tab'}.`
+  const result = answer.result
+  if (typeof result === 'string') return { ok: true, result: `${line}\n${result}` }
+  if (typeof result === 'object' && result !== null) {
+    const text = (result as { text?: unknown }).text
+    if (typeof text === 'string') {
+      return { ok: true, result: { ...(result as Record<string, unknown>), text: `${line}\n${text}` } }
+    }
+  }
+  return answer
+}
+
 /** Resolve one stable tab target without allowing a manual switch to drift it. */
-async function resolveToolTab(sessionId?: string): Promise<Pick<chrome.tabs.Tab, 'id' | 'url' | 'windowId'> | ToolAnswer> {
+async function resolveToolTab(sessionId?: string, requestedTabId?: number): Promise<Pick<chrome.tabs.Tab, 'id' | 'url' | 'windowId'> | ToolAnswer> {
   await affinityReady
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const resolution = tabAffinity.resolveTarget(sessionId)
+    const resolution = tabAffinity.resolveTarget(sessionId, requestedTabId)
     if (resolution.kind === 'handoff') return affinityFailureAnswer('handoff')
+    if (resolution.kind === 'tab-required') return tabRequiredAnswer(resolution.tabs)
+    if (resolution.kind === 'tab-not-bound') return tabNotBoundAnswer(resolution.tabs, resolution.requestedTabId)
     if (resolution.kind === 'lost') {
       // The page may still be open (or reopened by the workflow). Looking for it
       // is silent and self-serving — it only ever finds the session's own page,
@@ -1382,7 +1478,7 @@ async function resolveToolTab(sessionId?: string): Promise<Pick<chrome.tabs.Tab,
       keepTabAlive(summary.tabId)
       rememberLastPage(sessionId, summary)
       if (tabAffinity.observeTab(summary)) broadcastTabAffinity()
-      const current = tabAffinity.resolveTarget(sessionId)
+      const current = tabAffinity.resolveTarget(sessionId, requestedTabId)
       if (current.kind === 'handoff') return affinityFailureAnswer('handoff')
       if (current.kind === 'lost') {
         if (await reconnectLastPage(sessionId, RECONNECT_WAIT_MS)) continue
@@ -1395,14 +1491,14 @@ async function resolveToolTab(sessionId?: string): Promise<Pick<chrome.tabs.Tab,
       if (current.kind === 'target' && current.tab.tabId === summary.tabId) return tab
     } catch {
       const affectedSessions = tabAffinity.sessionIdsForTab(resolution.tab.tabId)
-      for (const sid of affectedSessions) {
-        const held = tabAffinity.getSessionTab(sid)
-        if (held !== undefined) rememberLastPage(sid, held)
-      }
+      for (const sid of affectedSessions) rememberLastPage(sid, resolution.tab)
       if (tabAffinity.removeTab(resolution.tab.tabId)) {
-        for (const sid of affectedSessions) forgetSession(sid, 'closed')
+        for (const sid of affectedSessions) forgetTab(sid, resolution.tab.tabId, 'closed')
         persistTabAffinity()
         broadcastTabAffinity()
+      }
+      if (sessionId !== undefined && tabAffinity.hasBinding(sessionId)) {
+        return tabNotBoundAnswer(tabAffinity.tabsForSession(sessionId), resolution.tab.tabId)
       }
       if (await reconnectLastPage(sessionId, RECONNECT_WAIT_MS)) continue
       if (sessionId !== undefined && pageTrail.has(sessionId)) {
@@ -1421,6 +1517,7 @@ async function authorizeToolCall(
   signal: AbortSignal,
   windowId: number,
   sessionId?: string,
+  tabId?: number,
 ): Promise<ApprovalAuthorization> {
   if (signal.aborted) return 'cancelled'
   if (actionCoveredByTrustedOrigins(
@@ -1430,7 +1527,7 @@ async function authorizeToolCall(
   )) {
     return 'approved'
   }
-  const result: ApprovalRequestResult = await approvals.request(prompt, signal, windowId, sessionId)
+  const result: ApprovalRequestResult = await approvals.request(prompt, signal, windowId, sessionId, tabId)
   if (signal.aborted) return 'cancelled'
   if (result.status !== 'decision') {
     // The prompt expired with nobody watching. The call has not run and the
@@ -1464,7 +1561,7 @@ async function authorizeToolCall(
     // The scope is the site the card named, when there is one: a grant on a
     // test site must not silence the same action on every other site.
     const scope = scopeLabelForCall(call.name, call.args ?? {}, prompt.origins)
-    sessionAllowances.remember(sessionId, scopeKeyForCall(call.name, call.args ?? {}, scope), call.name)
+    sessionAllowances.remember(sessionId, scopeKeyForCall(call.name, call.args ?? {}, scope), call.name, Date.now(), tabId)
     broadcastSessionGrants(sessionId)
     return 'approved'
   }
@@ -1480,9 +1577,9 @@ async function authorizeToolCall(
  * answered — which is what this predicate exists to prevent, so treat it as the
  * first line of every new gate rather than an optimization.
  */
-function coveredBySessionGrant(call: ToolCall, origins: readonly string[] = []): boolean {
+function coveredBySessionGrant(call: ToolCall, origins: readonly string[] = [], tabId?: number): boolean {
   const scope = scopeLabelForCall(call.name, call.args ?? {}, origins)
-  return sessionAllowances.allows(call.sessionId, scopeKeyForCall(call.name, call.args ?? {}, scope))
+  return sessionAllowances.allows(call.sessionId, scopeKeyForCall(call.name, call.args ?? {}, scope), tabId)
 }
 
 /**
@@ -1495,13 +1592,13 @@ function coveredBySessionGrant(call: ToolCall, origins: readonly string[] = []):
  * frames and re-checks the page boundary after this returns, so a granted call
  * is no less fail-closed than a prompted one.
  */
-async function authorizeCall(call: ToolCall, prompt: ApprovalPrompt, windowId: number, signal: AbortSignal): Promise<ApprovalAuthorization> {
-  if (coveredBySessionGrant(call, prompt.origins)) {
+async function authorizeCall(call: ToolCall, prompt: ApprovalPrompt, windowId: number, signal: AbortSignal, tabId?: number): Promise<ApprovalAuthorization> {
+  if (coveredBySessionGrant(call, prompt.origins, tabId)) {
     settleOp(call.id, 'running')
     return 'approved'
   }
   settleOp(call.id, 'waiting')
-  const authorization = await authorizeToolCall(call, prompt, signal, windowId, call.sessionId)
+  const authorization = await authorizeToolCall(call, prompt, signal, windowId, call.sessionId, tabId)
   if (authorization === 'approved') settleOp(call.id, 'running')
   return authorization
 }
@@ -1632,6 +1729,9 @@ async function pushBudgetToControlledTab(negotiated: BridgeCaps): Promise<void> 
 /** The http(s) destination of an unbound-session navigate, or undefined when this is not that case. */
 function unboundNavigateDestination(call: ToolCall): URL | undefined {
   const sessionId = call.sessionId
+  // An explicit tab argument is for a bound tab; never let it fall into the
+  // unbound-session new-tab path.
+  if (call.args?.tab !== undefined) return undefined
   const bound = sessionId === undefined ? undefined : tabAffinity.getSessionTab(sessionId)
   return resolveUnboundNavigateDestination(
     {
@@ -1655,7 +1755,12 @@ async function openBoundTab(sessionId: string, destination: URL): Promise<boolea
   const summary = summarizeTab(committed ?? created)
   if (summary === null) return false
   await affinityReady
-  if (tabAffinity.hasBinding(sessionId)) return true
+  if (tabAffinity.hasBinding(sessionId)) {
+    // A competing bind landed while this tab was loading; do not leave an
+    // unbound orphan behind.
+    if (created.id !== undefined) void chrome.tabs.remove(created.id).catch(() => {})
+    return true
+  }
   if (!tabAffinity.bindNewSession(sessionId, summary)) return true
   cancelLateReconnect(sessionId)
   rememberLastPage(sessionId, summary)
@@ -1695,8 +1800,28 @@ function opVisible(op: RecentOp): boolean {
 }
 
 function recordOpStart(call: ToolCall): void {
-  const op: RecentOp = { id: call.id, name: call.name, args: call.args ?? {}, sessionId: call.sessionId, state: 'running', startedAt: Date.now() }
+  const requestedTab = typeof call.args?.tab === 'number' ? call.args.tab : undefined
+  const op: RecentOp = {
+    id: call.id,
+    name: call.name,
+    args: call.args ?? {},
+    sessionId: call.sessionId,
+    ...(requestedTab === undefined ? {} : { tabId: requestedTab }),
+    state: 'running',
+    startedAt: Date.now(),
+  }
   recentOps = [op, ...recentOps.filter((o) => o.id !== op.id)].slice(0, RECENT_OPS_MAX)
+  if (opVisible(op)) sendUiPush({ type: 'push.op', op })
+}
+
+/** Attach the resolved target tab to an operation once dispatch knows it. */
+function assignOpTab(id: string, tabId: number): void {
+  const index = recentOps.findIndex((op) => op.id === id)
+  if (index === -1) return
+  const current = recentOps[index]!
+  if (current.tabId === tabId) return
+  const op: RecentOp = { ...current, tabId }
+  recentOps = [op, ...recentOps.filter((o) => o.id !== id)].slice(0, RECENT_OPS_MAX)
   if (opVisible(op)) sendUiPush({ type: 'push.op', op })
 }
 
@@ -1877,12 +2002,19 @@ function reportBindings(force = false): void {
   // boundary; `send` alone would also accept a socket still in its handshake.
   if (socket === null || socket.state !== 'connected') return
   const focusedSessionId = tabAffinity.focusedSession()
-  const bindings = Object.entries(tabAffinity.sessionMap()).map(([sessionId, tab]) => ({
-    sessionId,
-    tabId: tab.tabId,
-    windowId: tab.windowId,
-    title: tab.title,
-  }))
+  const bindings: Array<{ sessionId: string; tabId: number; windowId: number; title: string; current: boolean }> = []
+  for (const sessionId of Object.keys(tabAffinity.sessionMap())) {
+    const currentTab = tabAffinity.getSessionTab(sessionId)
+    for (const tab of tabAffinity.tabsForSession(sessionId)) {
+      bindings.push({
+        sessionId,
+        tabId: tab.tabId,
+        windowId: tab.windowId,
+        title: tab.title,
+        current: currentTab?.tabId === tab.tabId,
+      })
+    }
+  }
   const key = JSON.stringify({ focusedSessionId, bindings })
   if (!force && key === reportedBindingsKey) return
   const sent = socket.send({
@@ -2105,7 +2237,47 @@ async function handleVirtualTool(call: ToolCall, signal: AbortSignal): Promise<T
     if (policyBlocked !== undefined) return policyBlocked
     await affinityReady
     if (signal.aborted) return { ok: false, error: { code: 'bridge-closed', message: 'Tool call was cancelled' } }
+    const additional = (call.args as { additional?: unknown }).additional === true
+    if (additional) {
+      // The user explicitly asked for an extra tab. Keep the existing binding
+      // and its grants/approvals intact; the new tab becomes the current one.
+      const added = tabAffinity.addSessionTab(sessionId, summary)
+      if (added === 'full') {
+        return {
+          ok: false,
+          error: {
+            code: 'tab-limit',
+            message: `This session already holds the maximum of ${tabAffinity.maxTabs()} tabs. Unbind one from the dsh browser panel before adding another.`,
+          },
+        }
+      }
+      rememberLastPage(sessionId, summary)
+      followCandidates.forget(summary.tabId)
+      keepTabAlive(summary.tabId)
+      persistTabAffinity()
+      broadcastTabAffinity()
+      assignOpTab(call.id, summary.tabId)
+      labelOp(call.id, summary.url)
+      const tabs = tabAffinity.tabsForSession(sessionId)
+      const failure = recordedNavigationFailure(summary.tabId)
+      if (failure !== undefined) {
+        return {
+          ok: true,
+          result: {
+            text: `Bound session to tab ${summary.tabId}: ${summary.title} — but that page failed to load (${failure.error}), so no browser tool can operate it. `
+              + `Bound tabs: ${boundTabsSummary(tabs)}.`,
+          },
+        }
+      }
+      return {
+        ok: true,
+        result: {
+          text: `Bound session to tab ${summary.tabId}: ${summary.title} (current). Bound tabs: ${boundTabsSummary(tabs)}. Pass the desired tab id as the "tab" argument on page tools.`,
+        },
+      }
+    }
     // The session is being pointed at another tab: its grants named the old one.
+    for (const old of tabAffinity.tabsForSession(sessionId)) abortCallsOnTab(old.tabId)
     followReturns.forget(sessionId)
     forgetSession(sessionId, 'rebind')
     resetTabSnapshot(summary.tabId)
@@ -2116,6 +2288,7 @@ async function handleVirtualTool(call: ToolCall, signal: AbortSignal): Promise<T
     keepTabAlive(summary.tabId)
     persistTabAffinity()
     broadcastTabAffinity()
+    assignOpTab(call.id, summary.tabId)
     // The feed names the page, not just the number: "bound tab 42" tells a user nothing about
     // which page the session now operates, and the URL is what makes a wrong pick obvious.
     // The URL alone, not `42 — <url>`: the row truncates at 48 characters, and the id spent
@@ -2243,6 +2416,11 @@ function routeToolCall(call: ToolCall): void {
     })
     return
   }
+  const rawTab = call.args?.tab
+  const requestedTabId = typeof rawTab === 'number' && Number.isInteger(rawTab) && rawTab >= 0 ? rawTab : undefined
+  const tabArgError: ToolAnswer | undefined = rawTab !== undefined && requestedTabId === undefined
+    ? { ok: false, error: { code: 'bad-args', message: 'tab must be a non-negative integer tab id of a tab bound to this session.' } }
+    : undefined
   void Promise.resolve()
     // Consent comes before any request leaves the browser: an unapproved
     // first navigate must not load its destination.
@@ -2256,17 +2434,20 @@ function routeToolCall(call: ToolCall): void {
       }
       return authorization === 'renew' ? 'timed-out' : authorization
     }))
-    .then((early) => early ?? debugToolRefusal(call.name, settings.allowExtensionDebug) ?? resolveToolTab(call.sessionId))
+    .then((early) => early ?? tabArgError ?? debugToolRefusal(call.name, settings.allowExtensionDebug) ?? resolveToolTab(call.sessionId, requestedTabId))
     .then((target) => {
       if ('ok' in target) return target
       // Remember which page this call runs against, so a rebinding can
       // withdraw it while it is in flight.
-      if (target.id !== undefined) callTargets.set(call.id, target.id)
+      if (target.id !== undefined) {
+        callTargets.set(call.id, target.id)
+        assignOpTab(call.id, target.id)
+      }
       return operationGuard(call, target as { url?: string }) ?? dispatchToolCall(
         call,
         settings.sharePageContent,
         budget,
-        (prompt) => authorizeCall(call, prompt, target.windowId, controller.signal),
+        (prompt) => authorizeCall(call, prompt, target.windowId, controller.signal, target.id),
         controller.signal,
         target,
         () => target.id !== undefined && tabAffinity.allowsTarget(target.id, call.sessionId),
@@ -2281,17 +2462,30 @@ function routeToolCall(call: ToolCall): void {
       if (answer.ok || call.sessionId === undefined) return answer
       if (answer.error?.code !== 'content-unavailable'
         || !answer.error.message.startsWith('The content script could not be loaded')) return answer
+      const targetTabId = callTargets.get(call.id)
       const held = tabAffinity.getSessionTab(call.sessionId)
-      if (held === undefined) return answer
-      const alive = await chrome.tabs.get(held.tabId).then(() => true, () => false)
+      const target = targetTabId === undefined ? undefined : tabAffinity.tabsForSession(call.sessionId).find((tab) => tab.tabId === targetTabId)
+      if (target === undefined && held === undefined) return answer
+      const goneTab = target ?? held!
+      const alive = await chrome.tabs.get(goneTab.tabId).then(() => true, () => false)
       if (alive) return answer
       // The tab is gone but the binding still names it: prune first, or the
       // reconnect below would see the session as already bound.
-      const affected = tabAffinity.sessionIdsForTab(held.tabId)
-      if (tabAffinity.removeTab(held.tabId)) {
-        for (const sid of affected) forgetSession(sid, 'closed')
+      const affected = tabAffinity.sessionIdsForTab(goneTab.tabId)
+      if (tabAffinity.removeTab(goneTab.tabId)) {
+        for (const sid of affected) forgetTab(sid, goneTab.tabId, 'closed')
         persistTabAffinity()
         broadcastTabAffinity()
+      }
+      if (tabAffinity.hasBinding(call.sessionId)) {
+        const closed: ToolAnswer = {
+          ok: false,
+          error: {
+            code: 'content-unavailable',
+            message: `Tab ${goneTab.tabId} was closed while the call was in flight. Still bound: ${boundTabsSummary(tabAffinity.tabsForSession(call.sessionId))}; retry naming the tab you want.`,
+          },
+        }
+        return closed
       }
       if (!(await reconnectLastPage(call.sessionId, RECONNECT_WAIT_MS))) {
         scheduleLateReconnect(call.sessionId)
@@ -2323,7 +2517,7 @@ function routeToolCall(call: ToolCall): void {
       }
       const socket = bridge
       if (socket === null) return
-      answer = withFollowNotice(answer, call.sessionId)
+      answer = withTabContext(withFollowNotice(answer, call.sessionId), call.sessionId, callTargets.get(call.id))
       recordToolFailure(call, answer)
       if (answer.ok) {
         if (typeof answer.result === 'object' && answer.result !== null) {
@@ -2678,7 +2872,7 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
     const affectedSessions = tabAffinity.sessionIdsForTab(removedTabId)
     followReturns.forgetTab(removedTabId)
     if (!tabAffinity.replaceTab(removedTabId, addedTabId)) return
-    for (const sid of affectedSessions) forgetSession(sid, 'replaced')
+    for (const sid of affectedSessions) forgetTab(sid, removedTabId, 'replaced')
     resetTabSnapshot(removedTabId)
     resetTabSnapshot(addedTabId)
     persistTabAffinity()
@@ -2714,12 +2908,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     // What closed may have been re-opened through the capture flow; keep the
     // page's identity so the next call can look for it instead of refusing.
     for (const sid of affectedSessions) {
-      const held = tabAffinity.getSessionTab(sid)
-      if (held !== undefined) rememberLastPage(sid, held)
+      const closing = tabAffinity.tabsForSession(sid).find((tab) => tab.tabId === tabId)
+      if (closing !== undefined) rememberLastPage(sid, closing)
     }
     followReturns.forgetTab(tabId)
     if (!tabAffinity.removeTab(tabId)) return
-    for (const sid of affectedSessions) forgetSession(sid, 'closed')
+    for (const sid of affectedSessions) forgetTab(sid, tabId, 'closed')
     for (const { sessionId, back } of returning) {
       const live = await followReturnTarget(sessionId, back)
       if (live === undefined) continue
